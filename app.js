@@ -1,5 +1,5 @@
 import { firebaseConfig } from './config.js';
-import { openStore, readCache } from './store.js';
+import { dropCache, openStore, readCache } from './store.js';
 import { searchPlaces } from './places.js';
 import { AIRPORTS } from './airports.js';
 import {
@@ -22,6 +22,7 @@ const ICONS = {
   pin: svg('<path d="M12 21s7-6.2 7-11.500A7 7 0 0 0 5 9.500C5 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>'),
   me: svg('<circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>'),
   big: svg('<path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/>'), invite: svg('<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.5 2.7-6 6-6s6 2.5 6 6M18.5 8v6M15.5 11h6"/>'),
+  lock: svg('<rect x="5" y="11" width="14" height="9" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),
   plane: PLANE, bed: BED, ticket: TICKET,
 };
 const ICON = { dep: PLANE, arr: PLANE, in: BED, base: BED, out: BED, etc: TICKET };
@@ -159,18 +160,67 @@ function openTrip(id) {
       return;
     }
     S.trip = trip;
-    if (!cached) S.loaded = true;
+    if (!cached && !S.loaded) { S.loaded = true; S.me = ls.get('me'); if (S.me) join(); else setTimeout(() => S.id === id && askName(join)); }
     const m = trip.meta;
     ls.set('recent', [{ id, title: m.title, start: m.start, end: m.end }, ...ls.get('recent', []).filter(r => r.id !== id)].slice(0, 12));
     if (!S.tab) { const t = localDay(); S.tab = days().includes(t) ? t : days()[0]; }
     renderTrip();
   };
+  const join = () => { stopPresence(); stopPresence = store.presence(id, uid, S.me); };
   const old = readCache(id);
   if (old) got(old, true);
-  stopTrip = store.subscribe(id, t => got(t, false), () => toast('일정을 불러오지 못했어요.')) || (() => {});
-  const join = () => { stopPresence = store.presence(id, uid, S.me); };
-  S.me = ls.get('me');
-  if (S.me) join(); else askName(join);
+  stopTrip = store.subscribe(id, t => got(t, false), e => (S.id !== id ? null : /permission/i.test(e?.code || e?.message || '') ? askPassword(id) : toast('일정을 불러오지 못했어요.'))) || (() => {});
+}
+
+// 잠긴 여행: 비밀번호를 맞게 넣어야 데이터베이스가 일정을 내준다
+function askPassword(id) {
+  stopTrip(); stopPresence(); stopTrip = stopPresence = () => {};
+  dropCache(id);
+  S.trip = null; ui = null;
+  if (sheet.open) sheet.close();
+  document.title = '비밀번호가 필요해요';
+  const input = h('input', { id: 'f-pw', type: 'password', required: true, maxLength: 60, autocomplete: 'current-password', placeholder: '비밀번호' });
+  const msg = h('p', { class: 'hint warn', role: 'alert' });
+  const btn = h('button', { class: 'btn main wide' }, '일정 열기');
+  app.replaceChildren(h('main', { class: 'home gate' }, h('span', { class: 'gateic' }, ic('lock')),
+    h('h1', {}, '우리끼리만 보는', h('br'), '여행이에요'), h('p', { class: 'lead' }, '초대한 친구에게 받은 비밀번호를 넣어주세요. 이 기기에서는 한 번만 넣으면 돼요.'),
+    h('form', {
+      class: 'form', onsubmit: async e => {
+        e.preventDefault();
+        btn.disabled = true; msg.textContent = '';
+        try { await store.enter(id, input.value); if (S.id === id) openTrip(id); }
+        catch (err) { btn.disabled = false; msg.textContent = lockError(err, '비밀번호가 맞지 않아요.'); input.select(); }
+      },
+    }, h('label', { for: 'f-pw' }, '비밀번호'), input, msg, btn), h('a', { href: '#', class: 'hint' }, '처음으로')));
+  input.focus();
+}
+
+function lockError(e, denied) {
+  const s = `${e?.code || ''} ${e?.message || ''}`;
+  if (/permission/i.test(s)) return denied;
+  if (/operation-not-allowed|admin-restricted|configuration-not-found/.test(s)) return '아직 Firebase에서 익명 로그인이 켜져 있지 않아요.';
+  if (/network/i.test(s)) return '인터넷 연결을 확인해 주세요.';
+  return '지금은 처리하지 못했어요. 잠시 후 다시 시도해 주세요.';
+}
+
+function editLock() {
+  if (store.mode === 'local') return toast('체험 모드에서는 비밀번호를 걸 수 없어요.');
+  const locked = !!S.trip.meta.locked, id = S.id;
+  const pw = h('input', { type: 'text', required: true, minLength: 6, maxLength: 60, autocomplete: 'off', placeholder: '6자 이상' });
+  const run = async (job, done) => {
+    toast('처리하는 중이에요…');
+    try { await job(); toast(done); } catch (e) { console.error(e); toast(lockError(e, 'Firebase 규칙을 새 내용으로 게시해야 쓸 수 있어요.')); }
+  };
+  openSheet(locked ? '비밀번호 바꾸기' : '비밀번호로 잠그기', [
+    h('p', { class: 'hint' }, locked ? '바꾸면 나를 뺀 모두가 새 비밀번호를 다시 넣어야 해요. 링크가 새어 나갔을 때 쓰세요.'
+      : '링크를 알아도 비밀번호가 없으면 일정을 볼 수도, 고칠 수도 없어요.'),
+    field(locked ? '새 비밀번호' : '비밀번호', pw),
+    h('p', { class: 'hint' }, '잊어버리면 찾을 수 없으니 친구들과 꼭 공유해 두세요. 다른 곳에서 쓰는 비밀번호는 쓰지 마세요.'),
+  ], locked ? '바꾸기' : '잠그기', () => {
+    if (pw.value.trim().length < 6) { toast('비밀번호는 6자 이상으로 적어주세요.'); return false; }
+    run(() => store.lock(id, pw.value), locked ? '비밀번호를 바꿨어요.' : '잠갔어요. 친구들에게 비밀번호를 알려주세요.');
+  });
+  if (locked) sheet.querySelector('.sheetfoot').prepend(h('button', { type: 'button', class: 'btn del', onclick: () => { sheet.close(); run(() => store.unlock(id), '잠금을 풀었어요. 이제 링크만 있으면 볼 수 있어요.'); } }, '잠금 풀기'));
 }
 
 function buildTrip() {
@@ -213,7 +263,7 @@ function renderTrip() {
   if (!ui) buildTrip();
   const { meta } = S.trip;
   document.title = meta.title;
-  ui.title.replaceChildren(h('b', {}, meta.title), h('small', {}, `${dayName(meta.start)} – ${dayName(meta.end)}`, h('em', {}, dday(meta.start, meta.end))));
+  ui.title.replaceChildren(h('b', {}, meta.locked ? ic('lock') : null, meta.title), h('small', {}, `${dayName(meta.start)} – ${dayName(meta.end)}`, h('em', {}, dday(meta.start, meta.end))));
   const others = Object.entries(S.trip.online || {}).filter(([k]) => k !== uid).map(([, n]) => String(n));
   ui.people.replaceChildren(...others.slice(0, 4).map(n => h('span', { title: n + ' 보는 중' }, n.slice(0, 2))));
   ui.offline.hidden = S.online;
@@ -623,7 +673,8 @@ function editTrip() {
   const title = h('input', { required: true, maxLength: 60, value: m.title }), start = h('input', { type: 'date', required: true, value: m.start }), end = h('input', { type: 'date', required: true, value: m.end });
   openSheet('여행 정보', [field('여행 이름', title), h('div', { class: 'two' }, field('가는 날', start), field('오는 날', end)),
     h('p', { class: 'hint' }, "기간을 줄여도 장소는 지워지지 않고 '가고 싶은 곳'으로 옮겨져요."),
-    h('button', { type: 'button', class: 'btn', onclick: () => { sheet.close(); askName(() => { stopPresence(); stopPresence = store.presence(S.id, uid, S.me); }); } }, `내 이름 바꾸기 (${S.me || '없음'})`)], '저장', () => {
+    h('div', { class: 'opts' }, h('button', { type: 'button', class: 'btn', onclick: () => { sheet.close(); editLock(); } }, ic('lock'), m.locked ? '비밀번호 바꾸기·풀기' : '비밀번호로 잠그기'),
+    h('button', { type: 'button', class: 'btn', onclick: () => { sheet.close(); askName(() => { stopPresence(); stopPresence = store.presence(S.id, uid, S.me); }); } }, `내 이름 바꾸기 (${S.me || '없음'})`))], '저장', () => {
     if (end.value < start.value) { toast('돌아오는 날이 출발일보다 빨라요.'); return false; }
     const p = diff('meta', m, { title: title.value.trim() || m.title, start: start.value, end: end.value });
     if (Object.keys(p).length) save(p);
@@ -632,11 +683,11 @@ function editTrip() {
 
 async function share() {
   if (store.mode === 'local') return toast('체험 모드에서는 친구와 공유할 수 없어요.');
-  const data = { title: S.trip.meta.title, text: `${S.trip.meta.title} 일정 같이 짜요`, url: location.href };
+  const data = { title: S.trip.meta.title, text: `${S.trip.meta.title} 일정 같이 짜요${S.trip.meta.locked ? ' (비밀번호는 따로 알려줄게요)' : ''}`, url: location.href };
   if (navigator.share && matchMedia('(pointer: coarse)').matches) {
     try { return await navigator.share(data); } catch (e) { if (e.name === 'AbortError') return; }
   }
-  try { await navigator.clipboard.writeText(location.href); toast('링크를 복사했어요. 친구에게 보내주세요.'); }
+  try { await navigator.clipboard.writeText(location.href); toast(S.trip.meta.locked ? '링크를 복사했어요. 비밀번호도 따로 알려주세요.' : '링크를 복사했어요. 친구에게 보내주세요.'); }
   catch { openSheet('친구 초대', [h('p', {}, '아래 주소를 복사해 보내주세요.'), h('input', { readOnly: true, value: location.href })], '닫기', () => {}); }
 }
 

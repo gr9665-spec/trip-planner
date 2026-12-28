@@ -10,6 +10,7 @@ export function setPath(root, path, value) {
 
 const cacheKey = id => 'trip:' + id;
 export const readCache = id => { try { return JSON.parse(localStorage.getItem(cacheKey(id))); } catch { return null; } };
+export const dropCache = id => { try { localStorage.removeItem(cacheKey(id)); } catch { /* 무시 */ } };
 export const writeCache = (id, t) => { try { localStorage.setItem(cacheKey(id), JSON.stringify(t)); } catch { /* 저장 공간 부족 시 무시 */ } };
 
 function localStore() {
@@ -31,10 +32,35 @@ function localStore() {
   };
 }
 
+// 비밀번호 원문은 어디에도 저장하지 않고, 여행 주소를 섞어 만든 값만 보낸다
+async function lockHash(id, pw) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(pw.trim().normalize('NFC')), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode('trip:' + id), iterations: 300000 }, key, 256);
+  return [...new Uint8Array(bits)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+const AUTH_FLAG = 'tripAuth';
+
 async function fireStore(config) {
   const { initializeApp } = await import('./lib/firebase-app.js');
   const f = await import('./lib/firebase-database.js');
-  const db = f.getDatabase(initializeApp(config));
+  const fb = initializeApp(config);
+  // 기기마다 익명 표를 하나 받는다. 비밀번호를 쓰는 여행이 있을 때만 필요하다.
+  let auth, mod;
+  const ready = async () => {
+    mod ||= await import('./lib/firebase-auth.js');
+    auth ||= mod.getAuth(fb);
+    await Promise.race([auth.authStateReady(), new Promise(r => setTimeout(r, 4000))]);
+  };
+  const signIn = async () => {
+    await ready();
+    if (!auth.currentUser) await mod.signInAnonymously(auth);
+    localStorage.setItem(AUTH_FLAG, '1');
+    return auth.currentUser.uid;
+  };
+  if (localStorage.getItem(AUTH_FLAG)) await ready().catch(() => {});
+  const db = f.getDatabase(fb);
   const at = (id, sub = '') => f.ref(db, `trips/${id}${sub}`);
   return {
     mode: 'shared',
@@ -49,6 +75,19 @@ async function fireStore(config) {
         f.set(me, name).catch(() => {});
       });
       return () => { stop(); f.remove(me).catch(() => {}); };
+    },
+    // 비밀번호를 새로 걸거나 바꾼다. 바꾸면 나머지 사람은 새 비밀번호를 다시 넣어야 한다.
+    async lock(id, pw) {
+      const [me, hash] = await Promise.all([signIn(), lockHash(id, pw)]);
+      await f.update(f.ref(db), { [`locks/${id}`]: hash, [`members/${id}/${me}`]: hash, [`trips/${id}/meta/locked`]: true });
+    },
+    async unlock(id) {
+      const me = await signIn();
+      await f.update(f.ref(db), { [`locks/${id}`]: null, [`members/${id}/${me}`]: null, [`trips/${id}/meta/locked`]: null });
+    },
+    async enter(id, pw) {
+      const [me, hash] = await Promise.all([signIn(), lockHash(id, pw)]);
+      await f.set(f.ref(db, `members/${id}/${me}`), hash);
     },
     onConnection: cb => f.onValue(f.ref(db, '.info/connected'), s => cb(!!s.val())),
   };

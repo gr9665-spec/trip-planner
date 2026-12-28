@@ -2,10 +2,23 @@
   "rules": {
     ".read": false,
     ".write": false,
+    "locks": {
+      "$trip": {
+        ".write": "auth != null && $trip.length === 22 && root.child('trips/' + $trip + '/meta/title').exists() && (!data.exists() || root.child('members/' + $trip + '/' + auth.uid).val() === data.val())",
+        ".validate": "newData.isString() && newData.val().length === 64"
+      }
+    },
+    "members": {
+      "$trip": {
+        "$uid": {
+          ".write": "auth != null && auth.uid === $uid && (!newData.exists() || newData.val() === newData.parent().parent().parent().child('locks/' + $trip).val())"
+        }
+      }
+    },
     "trips": {
       "$trip": {
-        ".read": "$trip.length === 22",
-        ".write": "$trip.length === 22 && newData.child('meta/title').isString()",
+        ".read": "$trip.length === 22 && (!root.child('locks/' + $trip).exists() || (auth != null && root.child('members/' + $trip + '/' + auth.uid).val() === root.child('locks/' + $trip).val()))",
+        ".write": "$trip.length === 22 && newData.child('meta/title').isString() && (!root.child('locks/' + $trip).exists() || (auth != null && root.child('members/' + $trip + '/' + auth.uid).val() === root.child('locks/' + $trip).val()))",
         "meta": {
           "title": { ".validate": "newData.isString() && newData.val().length <= 60" }
         },
