@@ -447,7 +447,7 @@ function renderTrip() {
   document.title = meta.title;
   ui.title.replaceChildren(h('b', {}, meta.locked ? ic('lock') : null, meta.title), h('small', {}, `${dayName(meta.start)} – ${dayName(meta.end)}`, h('em', {}, dday(meta.start, meta.end))));
   const others = [...new Set(Object.entries(S.trip.online || {}).filter(([id, n]) => id !== uid && n !== S.me).map(([, n]) => String(n)))]; // 같은 이름은 기기가 달라도 한 사람
-  ui.people.replaceChildren(...others.slice(0, 4).map(n => h('span', { title: n + ' 보는 중' }, n.slice(0, 2))));
+  ui.people.replaceChildren(...others.slice(0, 4).map(n => h('span', { title: n + ' 보는 중' }, [...n].length > 4 ? [...n].slice(0, 3).join('') + '…' : n)));
   ui.offline.hidden = S.online;
 
   const ds = days();
