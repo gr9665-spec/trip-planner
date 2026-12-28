@@ -20,6 +20,8 @@ export function makeExtras(t) {
       t.redraw();
     }).catch(e => console.warn(e));
   }
+  // 가계부를 켜둔 채 날이 바뀌어도 다시 볼 때 새 환율을 받는다
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && S.trip && S.tab === 'money') loadRates(); });
   const ours = cur => S.trip.rates?.[cur];
   const rateOf = cur => (cur === 'KRW' ? 1 : ours(cur) > 0 ? ours(cur) : rates?.krw?.[cur] || 0);
   const homeCur = () => {
@@ -46,7 +48,7 @@ export function makeExtras(t) {
       const from = calc.side === 'cur' ? a : b, to = calc.side === 'cur' ? b : a;
       if (document.activeElement !== from) from.value = calc.a;
       to.value = r && Number.isFinite(n) ? (calc.side === 'cur' ? fmt(n * r) : fmt(n / r, sel.value === 'JPY' || sel.value === 'VND' ? 0 : 2)) : '';
-      info.replaceChildren(`${rateText(sel.value)} · ${ours(sel.value) ? '우리가 정한 환율' : rates ? `${rates.day.slice(5).replace('-', '/')} 기준` : ''} `, h('button', { type: 'button', class: 'textbtn', onclick: () => editRate(sel.value) }, '환율 바꾸기'));
+      info.replaceChildren(`${rateText(sel.value)} · ${ours(sel.value) ? '우리가 정한 환율' : rates ? `${rates.day.slice(5).replace('-', '/')} 환율 · 매일 자동 갱신` : ''} `, h('button', { type: 'button', class: 'textbtn', onclick: () => editRate(sel.value) }, '환율 바꾸기'));
     };
     a.addEventListener('input', () => { calc.a = a.value; calc.side = 'cur'; run(); });
     b.addEventListener('input', () => { calc.a = b.value; calc.side = 'krw'; run(); });
