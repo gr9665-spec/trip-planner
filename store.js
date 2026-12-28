@@ -10,8 +10,17 @@ export function setPath(root, path, value) {
 
 const cacheKey = id => 'trip:' + id;
 export const readCache = id => { try { return JSON.parse(localStorage.getItem(cacheKey(id))); } catch { return null; } };
-export const dropCache = id => { try { localStorage.removeItem(cacheKey(id)); } catch { /* 무시 */ } };
-export const writeCache = (id, t) => { try { localStorage.setItem(cacheKey(id), JSON.stringify(t)); } catch { /* 저장 공간 부족 시 무시 */ } };
+export const dropCache = id => { try { localStorage.removeItem(cacheKey(id)); localStorage.removeItem('sync:' + id); } catch { /* 무시 */ } };
+// 자리가 모자라면 작은 사진을 빼고라도 일정 글은 남긴다
+export const writeCache = (id, t) => {
+  for (const drop of [false, true]) {
+    try { localStorage.setItem(cacheKey(id), JSON.stringify(t, drop ? (k, v) => (k === 'photos' ? undefined : v) : undefined)); return true; } catch { /* 다음 방법 */ }
+  }
+  return false;
+};
+// 이 기기에 저장된 일정이 언제 것인지
+export const stampSync = id => { try { localStorage.setItem('sync:' + id, String(Date.now())); } catch { /* 무시 */ } };
+export const syncedAt = id => { try { return Number(localStorage.getItem('sync:' + id)) || 0; } catch { return 0; } };
 
 function localStore() {
   const subs = new Map();
@@ -65,7 +74,7 @@ async function fireStore(config) {
   return {
     mode: 'shared',
     create: (id, trip) => f.set(at(id), trip),
-    subscribe: (id, cb, fail) => f.onValue(at(id), s => { const v = s.val(); if (v?.meta) writeCache(id, v); cb(v); }, fail),
+    subscribe: (id, cb, fail) => f.onValue(at(id), s => { const v = s.val(); if (v?.meta && writeCache(id, v)) stampSync(id); cb(v); }, fail),
     update: (id, patch) => f.update(at(id), Object.fromEntries(Object.entries(patch).map(([k, v]) => [k, v === undefined ? null : v]))),
     presence(id, uid, name) {
       const me = at(id, '/online/' + uid);

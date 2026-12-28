@@ -23,7 +23,7 @@ export const isOwn = c => { const w = Object.keys(c.who || {}); return w.length 
 
 export function summary(costs, pays, mates) {
   const zero = () => Object.fromEntries(Object.keys(mates).map(id => [id, 0]));
-  const out = { total: 0, shared: 0, cats: {}, share: zero(), balance: zero() };
+  const out = { total: 0, shared: 0, cats: {}, share: zero(), paid: zero(), balance: zero() };
   for (const c of costs) {
     const all = krwOf(c), part = shares(c, mates);
     out.total += all;
@@ -31,6 +31,7 @@ export function summary(costs, pays, mates) {
     out.cats[CATS[c.cat] ? c.cat : 'etc'] = (out.cats[CATS[c.cat] ? c.cat : 'etc'] || 0) + all;
     for (const [id, n] of Object.entries(part)) out.share[id] += n;
     if (!mates[c.payer]) continue;
+    out.paid[c.payer] += all;
     out.balance[c.payer] += all;
     for (const [id, n] of Object.entries(part)) out.balance[id] -= n;
   }
@@ -38,9 +39,14 @@ export function summary(costs, pays, mates) {
   return out;
 }
 
-// 보내는 횟수가 적도록 가장 많이 낼 사람과 가장 많이 받을 사람을 차례로 맞춘다
-export function transfers(balance) {
-  const left = Object.entries(balance).map(([id, n]) => ({ id, n })), out = [];
+// 기준 환율을 정해두면 그 통화의 지출은 모두 그 환율로 본다. 지출마다 저장된 환율은 그대로 남는다.
+export const withRate = (c, base) => (c.cur !== 'KRW' && base?.[c.cur] > 0 ? { ...c, rate: base[c.cur] } : c);
+// 다른 통화로 본 합계. 그 통화로 쓴 돈은 적은 금액 그대로 더한다.
+export const totalIn = (costs, cur, rate) => costs.reduce((n, c) => n + (!krwOf(c) ? 0 : c.cur === cur ? c.amount : rate > 0 ? krwOf(c) / rate : 0), 0);
+
+// 가장 많이 낼 사람과 가장 많이 받을 사람을 차례로 맞춘다. n 명이면 많아야 n-1 번이다.
+function match(people) {
+  const left = people.map(p => ({ ...p })), out = [];
   for (let guard = 0; guard < 200; guard++) {
     left.sort((a, b) => a.n - b.n || (a.id < b.id ? -1 : 1));
     const from = left[0], to = left[left.length - 1];
@@ -50,4 +56,22 @@ export function transfers(balance) {
     from.n += amount; to.n -= amount;
   }
   return out;
+}
+// 송금 횟수가 가장 적은 방법. 자기들끼리 딱 맞아떨어지는 무리로 최대한 많이 나누면 횟수가 최소가 된다.
+export function transfers(balance) {
+  const people = Object.entries(balance).filter(([, n]) => n).map(([id, n]) => ({ id, n })), k = people.length;
+  if (k < 4 || k > 14) return match(people);
+  const size = 1 << k, sum = new Float64Array(size), best = new Int8Array(size), last = new Int8Array(size);
+  for (let s = 1; s < size; s++) {
+    sum[s] = sum[s & (s - 1)] + people[31 - Math.clz32(s & -s)].n;
+    best[s] = -1;
+    for (let i = 0; i < k; i++) if (s >> i & 1 && best[s ^ (1 << i)] > best[s]) { best[s] = best[s ^ (1 << i)]; last[s] = i; }
+    if (sum[s] === 0) best[s]++;
+  }
+  const groups = [];
+  for (let s = size - 1; s; s ^= 1 << last[s]) {
+    if (sum[s] === 0 || !groups.length) groups.push([]);
+    groups[groups.length - 1].push(people[last[s]]);
+  }
+  return groups.flatMap(match);
 }

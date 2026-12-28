@@ -1,5 +1,5 @@
 import { firebaseConfig } from './config.js';
-import { dropCache, openStore, readCache } from './store.js';
+import { dropCache, openStore, readCache, stampSync, syncedAt } from './store.js';
 import { expandLink, pastedAddress, searchPlaces } from './places.js';
 import { AIRPORTS } from './airports.js';
 import { inJapan, koreanTile } from './romaji.js';
@@ -10,6 +10,7 @@ import { findFlight, parseFlightNo, routeMismatch } from './flights.js';
 import {
   composeDay, dateList, distKm, duration, fmtDist, moveArrival, gmapDir, gmapPlace, gmapRoutes, hasPos, mainSegment,
   moveRow, parsePasted, reorderPatch, segments, sortByDistance, sortByTime, realName, tidyNames,
+  TAGS, closedOn, placeBadges, weekName,
 } from './logic.js';
 
 const L = window.L;
@@ -87,16 +88,46 @@ function toast(msg, action, run) {
 }
 
 /* ---------- 상태 ---------- */
-const S = { id: null, trip: null, tab: null, online: true, me: null, loaded: false };
+const S = { id: null, trip: null, tab: null, needBook: false, online: navigator.onLine !== false, me: null, loaded: false };
 let uid = ls.get('uid');
 if (!uid) { uid = newId(12); ls.set('uid', uid); }
 let store, stopTrip = () => {}, stopPresence = () => {};
 let ui = null;
 
-const save = patch => store.update(S.id, patch).catch(() => toast('저장하지 못했어요. 잠시 후 다시 시도해 주세요.'));
+// 끊긴 동안에는 보기만 한다. 끊긴 채 고친 내용은 창을 닫으면 사라지고 친구 것과 엇갈릴 수 있어서다.
+function offline(typing) {
+  if (S.online) return false;
+  toast(typing ? '아직 오프라인이에요. 이 창을 그대로 두고, 연결된 뒤 다시 눌러주세요.' : '오프라인이라 지금은 볼 수만 있어요. 연결되면 최신 일정으로 맞춘 뒤 고칠 수 있어요.');
+  return true;
+}
+let linked = false, netTimer;
+function checkNet() {
+  clearTimeout(netTimer);
+  if (linked) setOnline(true);
+  else if (navigator.onLine === false) setOnline(false);
+  else netTimer = setTimeout(() => { if (!document.hidden) setOnline(false); }, 4000); // 화면을 다시 켤 때 잠깐 끊기는 것은 알리지 않는다
+}
+const NO_COPY = '인터넷이 끊겼고, 이 기기에 저장된 일정이 없어요. 연결되면 자동으로 열려요.';
+function setOnline(on) {
+  if (S.online === on) return;
+  S.online = on;
+  if (ui && S.trip) { if (on) toast('다시 연결됐어요. 최신 일정으로 맞췄어요.'); renderTrip(); }
+  else if (!on) { const p = app.querySelector('.lead.wait'); if (p) p.textContent = NO_COPY; }
+}
+const banner = () => {
+  const at = syncedAt(S.id), d = new Date(at);
+  return '오프라인 모드' + (at ? ` · 마지막 동기화 ${localDay(d) === localDay() ? '오늘' : `${d.getMonth() + 1}/${d.getDate()}`} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` : '');
+};
+// 연결된 채 보고 있는 동안은 화면이 곧 최신이므로 시각을 계속 새로 적는다
+setInterval(() => { if (linked && S.loaded && S.trip && !document.hidden && navigator.onLine !== false) stampSync(S.id); }, 20000);
+
+const save = patch => offline() ? Promise.resolve() : store.update(S.id, patch).catch(() => toast('저장하지 못했어요. 잠시 후 다시 시도해 주세요.'));
 const days = () => dateList(S.trip.meta.start, S.trip.meta.end);
 const entries = o => Object.entries(o || {}).map(([id, v]) => ({ id, ...v }));
 const wishItems = () => { const d = days(); return entries(S.trip.items).filter(i => !d.includes(i.day)).sort((a, b) => (a.order ?? 0) - (b.order ?? 0)); };
+
+// '예약필요'만 보기를 켜면 목록과 지도에 같은 곳만 남긴다
+const wishShown = () => wishItems().filter(i => !S.needBook || TAGS[i.tag]);
 
 function near() {
   const pts = entries(S.trip?.items).concat(entries(S.trip?.bookings).filter(b => b.type !== 'flight')).filter(hasPos);
@@ -122,6 +153,7 @@ function renderHome() {
     class: 'card form', onsubmit: async e => {
       e.preventDefault();
       if (f.end.value < f.start.value) return toast('돌아오는 날이 출발일보다 빨라요.');
+      if (!S.online) return toast('인터넷에 연결된 뒤 만들 수 있어요.');
       btn.disabled = true;
       const meta = { title: f.title.value.trim() || '우리 여행', start: f.start.value, end: f.end.value, city: f.city.value.trim() };
       if (meta.city) {
@@ -210,9 +242,9 @@ function pickName(people, then) {
 /* ---------- 여행 화면 ---------- */
 function openTrip(id) {
   stopTrip(); stopPresence();
-  Object.assign(S, { id, trip: null, tab: null, loaded: false });
+  Object.assign(S, { id, trip: null, tab: null, loaded: false, needBook: false });
   ui = null;
-  app.replaceChildren(h('main', { class: 'home' }, h('p', { class: 'lead' }, '일정을 불러오는 중이에요…')));
+  app.replaceChildren(h('main', { class: 'home' }, h('p', { class: 'lead wait' }, S.online ? '일정을 불러오는 중이에요…' : NO_COPY)));
   const got = (trip, cached) => {
     if (S.id !== id) return;
     if (!trip?.meta?.start) {
@@ -223,8 +255,8 @@ function openTrip(id) {
       return;
     }
     S.trip = tidyNames(trip);
+    if (!S.loaded) S.me = ls.get('me@' + id) || ls.get('me');
     if (!cached) {
-      if (!S.loaded) S.me = ls.get('me@' + id) || ls.get('me');
       // 친구가 내 이름을 고치거나 합쳤으면 이 기기도 다시 묻지 않고 새 이름을 쓴다
       const now = realName(trip.mates, S.me), changed = now !== S.me;
       if (changed) setMe(now);
@@ -306,7 +338,7 @@ function buildTrip() {
   ui = {
     title: h('button', { class: 'title', onclick: editTrip }),
     people: h('div', { class: 'people' }),
-    offline: h('div', { class: 'offline', hidden: true }, '인터넷이 끊겼어요. 저장된 일정을 보여드리고 있어요.'),
+    offline: h('div', { class: 'offline', role: 'status', hidden: true }),
     tabs: h('nav', { class: 'tabs', 'aria-label': '날짜' }),
     mapEl: h('div', { class: 'map' }),
     list: h('section', { class: 'list' }),
@@ -369,16 +401,19 @@ function makeMap(el) {
   maps.set(m, el);
   m.setMaxZoom(19);
   m.attributionControl.setPrefix('');
-  koreanMap().then(style => {
+  const paint = () => koreanMap().then(style => {
     if (!el.isConnected || !m.getPane('tilePane')) return;
     const gl = L.maplibreGL({ style, localIdeographFontFamily: '"LINE Seed KR", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif', attributionControl: false }).addTo(m);
     m.attributionControl.addAttribution('<a href="https://openfreemap.org">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/">OpenMapTiles</a> ' + OSM);
     return gl;
   }).catch(e => {
-    // 그래픽 기능이 없는 기기에서는 현지어 그림 지도라도 보여준다
     console.warn(e);
+    // 끊겨서 못 받은 것이면 연결된 뒤 다시 그린다
+    if (navigator.onLine === false) return addEventListener('online', () => setTimeout(() => { if (el.isConnected && m.getPane('tilePane')) paint(); }, 1500), { once: true });
+    // 그래픽 기능이 없는 기기에서는 현지어 그림 지도라도 보여준다
     if (m.getPane('tilePane')) L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: OSM }).addTo(m);
   });
+  paint();
   return m;
 }
 
@@ -450,6 +485,7 @@ function renderTrip() {
   const others = [...new Set(Object.entries(S.trip.online || {}).filter(([id, n]) => id !== uid && n !== S.me).map(([, n]) => String(n)))]; // 같은 이름은 기기가 달라도 한 사람
   ui.people.replaceChildren(...others.slice(0, 4).map(n => h('span', { title: n + ' 보는 중' }, [...n].length > 4 ? [...n].slice(0, 3).join('') + '…' : n)));
   ui.offline.hidden = S.online;
+  if (!S.online) ui.offline.replaceChildren(h('b', {}, banner()), h('span', {}, '보기만 가능'));
 
   const ds = days();
   if (!['all', 'wish', 'book', 'money', 'diary'].includes(S.tab) && !ds.includes(S.tab)) S.tab = ds[0];
@@ -463,7 +499,7 @@ function renderTrip() {
   const wish = wishItems().length;
   const x = ui.tabs.scrollLeft;
   ui.tabs.hidden = !plan;
-  ui.nav.replaceChildren(...[['plan', '일정'], ['book', '예약', 'ticket'], ['money', '가계부', 'won'], ['diary', '기록', 'note']].map(([id, t, i]) => { const on = id === 'plan' ? plan : S.tab === id; return h('button', { class: on ? 'on' : '', 'aria-current': on ? 'page' : null, onclick: () => { const to = id === 'plan' ? ui.planTab || days()[0] : id; if (to === S.tab) return; S.tab = to; ui.fitKey = ''; renderTrip(); ui.list.scrollTop = 0; } }, ic(i || id), t); }));
+  ui.nav.replaceChildren(...[['plan', '일정'], ['book', '예약', 'ticket'], ['money', '가계부·정산', 'won'], ['diary', '기록', 'note']].map(([id, t, i]) => { const on = id === 'plan' ? plan : S.tab === id; return h('button', { class: on ? 'on' : '', 'aria-current': on ? 'page' : null, onclick: () => { const to = id === 'plan' ? ui.planTab || days()[0] : id; if (to === S.tab) return; S.tab = to; ui.fitKey = ''; renderTrip(); ui.list.scrollTop = 0; } }, ic(i || id), t); }));
   ui.tabs.replaceChildren(tab('all', '전체', '한눈에'), tab('wish', '가고 싶은 곳', wish ? wish + '곳' : '날짜 미정'),
     ...ds.map((d, i) => tab(d, `${i + 1}일차`, dayName(d) + (d === today ? ' 오늘' : ''), colorOf(i), weather(d))));
   ui.tabs.scrollLeft = x;
@@ -479,7 +515,7 @@ function renderTrip() {
   if (wide) {
     document.body.classList.remove('bigmap');
     // 내용이 그대로면 다시 그리지 않는다 (계산기에 적던 숫자, 넘기던 사진이 처음으로 돌아가지 않게)
-    const t = S.trip, key = JSON.stringify([S.tab, meta, S.me, t.costs, t.pays, t.mates, t.rates, S.tab === 'diary' && [t.diary, t.items, t.bookings, ds.map(d => weather(d)?.code)], ui.extraTick]);
+    const t = S.trip, key = JSON.stringify([S.tab, meta, S.me, t.costs, t.pays, t.mates, t.rates, S.tab === 'diary' && [t.diary, t.items, t.bookings, ds.map(d => weather(d)?.code)], ui.extraTick, S.online]);
     if (key === ui.extraKey) return;
     ui.extraKey = key;
     ui.list.replaceChildren(extras[S.tab === 'money' ? 'ledger' : 'diary']());
@@ -612,13 +648,17 @@ function photoField(o) {
   };
 }
 
+function badgesOf(item) {
+  const list = placeBadges(item, days().includes(item.day) ? item.day : '');
+  return [list.length ? h('span', { class: 'badges' }, list.map(b => h('span', { class: 'badge b-' + b.kind }, b.text))) : null, TAGS[item.tag] && item.bookMemo ? h('small', {}, '예약 메모: ' + item.bookMemo) : null];
+}
 function rowEl(r, n, color, drag, hotels) {
   const t = rowText(r), p = target(r);
   return h('li', { class: 'row' + (r.src === 'booking' ? ' booked' : ''), 'data-key': r.key, style: `--c:${color}` },
     r.src === 'booking' || n ? h('span', { class: 'num' }, r.src === 'booking' ? icRaw(rowIcon(r)) : String(n)) : null,
     h('div', { class: 'place' },
       h('button', { class: 'what', onclick: () => (r.src === 'item' ? editPlace(r.item) : editBooking(r.booking)) },
-        r.time ? h('time', {}, r.time) : null, h('b', {}, t.title || '이름 없음'), t.sub ? h('small', {}, t.sub) : null, r.src === 'item' && !hasPos(p) ? h('em', { class: 'nopin' }, '지도 핀 없음 · 눌러서 위치 넣기') : null),
+        r.time ? h('time', {}, r.time) : null, h('b', {}, t.title || '이름 없음'), t.sub ? h('small', {}, t.sub) : null, r.src === 'item' ? badgesOf(r.item) : null, r.src === 'item' && !hasPos(p) ? h('em', { class: 'nopin' }, '지도 핀 없음 · 눌러서 위치 넣기') : null),
       hasPos(p) ? link(gmapDir(p), 'go', ic('go'), '길찾기')
         : p.gurl || r.kind === 'place' || (r.booking?.type === 'move' && p.name) ? link(gmapPlace(p, r.kind === 'place' ? t.title : p.name || t.title), 'go', ic('pin'), '구글맵') : null,
       r.src === 'item' && r.item.by && (S.tab === 'wish' || r.item.by !== S.me) ? h('span', { class: 'by' }, r.item.by) : null,
@@ -632,7 +672,7 @@ function listDay(day, idx) {
   const ul = h('ul', { class: 'rows' });
   let n = 0;
   rows.forEach((r, i) => {
-    const li = rowEl(r, r.src === 'item' ? ++n : 0, color, true);
+    const li = rowEl(r, r.src === 'item' ? ++n : 0, color, S.online);
     const next = rows[i + 1], fly = r.kind === 'dep' && next?.kind === 'arr';
     if (fly && r.id === next.id && r.booking.type === 'move' && duration(r.time, next.time)) li.append(h('span', { class: 'leg' }, `${modeOf(r.booking)[0]} `, h('b', {}, duration(r.time, next.time))));
     if (next && hasPos(r) && hasPos(next)) {
@@ -653,7 +693,7 @@ function listDay(day, idx) {
     routes.length || (stay && hasPos(stay)) ? h('div', { class: 'routes' },
       routes.map((u, i) => link(u, 'btn main', routes.length > 1 ? `구글맵으로 동선 보기 ${i + 1}` : '구글맵으로 하루 동선 보기')),
       stay && hasPos(stay) ? link(gmapDir(stay), 'btn', '숙소로 돌아가기') : null) : '');
-  if (rows.length > 1) {
+  if (rows.length > 1 && S.online) {
     ui.sortable = window.Sortable.create(ul, {
       handle: '.grip', animation: 150, ghostClass: 'ghosted',
       onStart: () => { ui.dragging = true; },
@@ -673,6 +713,7 @@ function listDay(day, idx) {
 }
 
 function resort(day, fn, msg) {
+  if (offline()) return;
   const rows = composeDay(S.trip, day), next = fn(rows);
   if (next.every((r, i) => r.key === rows[i].key)) return toast('이미 정리된 순서예요.');
   const undo = reorderPatch(rows, day);
@@ -700,12 +741,14 @@ function stayDistances(item, list) {
     link(gmapDir(item, b), 'stayway', h('span', { class: 'sr' }, '숙소 '), h('i', { style: `--c:${b.color}` }, icRaw(BED)), h('span', { class: 'nm' }, b.name || '숙소'), h('b', {}, fmtDist(km)))));
 }
 function listWish() {
-  const w = wishItems(), hotels = stays();
+  const w = wishShown(), hotels = stays(), need = wishItems().filter(i => TAGS[i.tag]).length;
   ui.list.replaceChildren(
-    h('div', { class: 'tools' }, h('button', { class: 'btn main', onclick: () => editPlace({}) }, '+ 장소')),
+    h('div', { class: 'tools' }, h('button', { class: 'btn main', onclick: () => editPlace({}) }, '+ 장소'),
+      h('button', { class: 'btn toggle' + (S.needBook ? ' on' : ''), 'aria-pressed': String(S.needBook), onclick: () => { S.needBook = !S.needBook; renderTrip(); } }, need ? `예약필요 ${need}` : '예약필요')),
     hotels.length ? h('div', { class: 'staykey' }, hotels.map(b => h('button', { type: 'button', style: `--c:${b.color}`, 'aria-label': `${b.name || '숙소'} 지도에서 보기`, onclick: () => ui.map.setView([b.lat, b.lng], 15) }, icRaw(BED), h('span', {}, b.name || '숙소')))) : '',
     w.length && hotels.length ? h('p', { class: 'hint stayhint' }, '숙소를 누르면 지도에서 보여요. 거리는 직선거리이고, 누르면 구글맵 길찾기가 열려요.') : '',
     w.length ? h('ul', { class: 'rows plain' }, w.map(i => rowEl({ key: 'p:' + i.id, src: 'item', kind: 'place', item: i, time: i.time }, 0, '#5b6472', false, hotels)))
+      : S.needBook ? h('div', { class: 'empty' }, h('b', {}, '예약이 필요한 곳이 없어요'), h('p', {}, '장소를 눌러 예약필수나 사전티켓을 고르면 여기에 모여요.'))
       : h('div', { class: 'empty' }, h('b', {}, '가고 싶은 곳을 모아두세요'), h('p', {}, '날짜는 나중에 정해도 돼요. 장소를 눌러 날짜를 고르면 일정으로 옮겨져요.')));
 }
 
@@ -760,7 +803,7 @@ function drawMap() {
   };
   if (S.tab === 'all') ds.forEach(day);
   else if (S.tab === 'wish') {
-    fit = wishItems().filter(hasPos).map(i => ({ ...i, kind: 'place', item: i })); wishItems().forEach(i => { if (hasPos(i)) mark({ ...i, kind: 'place', item: i }, HEART, '#e23b5e', i.name || ''); }); // 순위처럼 보이지 않게 번호 대신 하트
+    fit = wishShown().filter(hasPos).map(i => ({ ...i, kind: 'place', item: i })); wishShown().forEach(i => { if (hasPos(i)) mark({ ...i, kind: 'place', item: i }, HEART, '#e23b5e', i.name || ''); }); // 순위처럼 보이지 않게 번호 대신 하트
     const hotels = stays();
     for (const b of hotels) mark({ ...b, kind: 'in', booking: b }, 0, b.color, b.name || '숙소', true);
     // 다른 도시의 숙소까지 맞추면 지도가 너무 작아지므로, 모아둔 곳과 가까운 숙소만 화면에 함께 넣는다
@@ -799,11 +842,11 @@ function locate() {
 function openSheet(title, body, okText, onOk, onDelete) {
   const close = () => sheet.close();
   sheet.replaceChildren(h('form', {
-    method: 'dialog', class: 'form', onsubmit: e => { e.preventDefault(); if (onOk() !== false) close(); },
+    method: 'dialog', class: 'form', onsubmit: e => { e.preventDefault(); if (okText !== '닫기' && offline(true)) return; if (onOk() !== false) close(); },
   },
   h('div', { class: 'sheethead' }, h('h2', {}, title), h('button', { type: 'button', class: 'x', 'aria-label': '닫기', onclick: close }, '×')),
   h('div', { class: 'sheetbody' }, body),
-  h('div', { class: 'sheetfoot' }, onDelete ? h('button', { type: 'button', class: 'btn del', onclick: () => { onDelete(); close(); } }, '삭제') : null, h('button', { class: 'btn main wide' }, okText))));
+  h('div', { class: 'sheetfoot' }, onDelete ? h('button', { type: 'button', class: 'btn del', onclick: () => { if (offline(true)) return; onDelete(); close(); } }, '삭제') : null, h('button', { class: 'btn main wide' }, okText))));
   if (!sheet.open) sheet.showModal();
 }
 
@@ -903,6 +946,7 @@ function remove(kind, obj) {
 const stillThere = (kind, id) => S.trip[kind]?.[id] || (toast('친구가 방금 삭제한 항목이에요.'), false);
 
 function editPlace(item) {
+  if (offline()) return;
   const isNew = !item.id, ds = days();
   const name = h('input', { required: true, maxLength: 120, value: item.name || '', placeholder: '예: 도톤보리' });
   const picker = placePicker(item, autoName(name, item.name));
@@ -911,13 +955,27 @@ function editPlace(item) {
   const time = h('input', { type: 'time', value: item.time || '' });
   const memo = h('textarea', { rows: 3, maxLength: 1000, value: item.memo || '', placeholder: '먹을 메뉴, 영업시간, 준비물 등' });
   const photos = photoField(item);
+  let closed = String(item.closed || ''), tag = TAGS[item.tag] ? item.tag : '';
+  const clash = h('p', { class: 'clash', role: 'status' }), due = h('input', { type: 'date', value: item.due || '' }), bookMemo = h('input', { maxLength: 200, value: item.bookMemo || '', placeholder: '예: 전화만 가능' });
+  const more = h('div', { class: 'two' }, field('마감일 (선택)', due), field('예약 메모 (선택)', bookMemo));
+  const offBox = h('div', { class: 'chips week' }), tagBox = h('div', { class: 'chips' });
+  const chip = (text, on, run, label) => h('button', { type: 'button', class: on ? 'on' : '', 'aria-pressed': String(on), 'aria-label': label, onclick: run }, text);
+  const drawTags = () => {
+    offBox.replaceChildren(...[1, 2, 3, 4, 5, 6, 0].map(d => { const on = closed.includes(d); return chip(WD[d], on, () => { closed = on ? closed.replace(d, '') : [...closed, d].sort().join(''); drawTags(); }, WD[d] + '요일 휴무'); }));
+    tagBox.replaceChildren(...[['', '없음'], ...Object.entries(TAGS)].map(([k, t]) => chip(t, tag === k, () => { tag = k; drawTags(); })));
+    more.hidden = !tag;
+    clash.textContent = closedOn({ closed }, day.value) ? `이날은 ${weekName(day.value)}이라 쉬는 날이에요.` : '';
+  };
+  day.addEventListener('change', drawTags);
+  drawTags();
   openSheet(isNew ? '장소 추가' : '장소 수정', [picker.el, field('이름', name),
-    h('div', { class: 'two' }, field('날짜', day), field('시간 (선택)', time)), field('메모', memo), photos.el], '저장', () => {
+    h('div', { class: 'two' }, field('날짜', day), field('시간 (선택)', time)), clash,
+    h('div', { class: 'field' }, h('span', { class: 'lb' }, '쉬는 요일'), offBox), h('div', { class: 'field' }, h('span', { class: 'lb' }, '예약'), tagBox), more, field('메모', memo), photos.el], '저장', () => {
     if (photos.ready?.() === false) return false;
     if (!name.value.trim()) { toast('장소 이름을 적어주세요.'); return false; }
     if (!isNew && !stillThere('items', item.id)) return;
     const id = item.id || newId(10);
-    const after = { name: name.value.trim(), day: day.value, time: time.value, memo: memo.value.trim(), ...picker.value };
+    const after = { name: name.value.trim(), day: day.value, time: time.value, memo: memo.value.trim(), closed, tag, due: tag ? due.value : '', bookMemo: tag ? bookMemo.value.trim() : '', ...picker.value };
     const patch = diff('items/' + id, item.id ? item : {}, after);
     if (isNew || `items/${id}/day` in patch) {
       const last = day.value ? composeDay(S.trip, day.value) : wishItems();
@@ -984,6 +1042,7 @@ function stopInput(cur, placeholder) {
 }
 
 function editBooking(b) {
+  if (offline()) return;
   const isNew = !b.id, m = S.trip.meta;
   let type = b.type || 'etc', read;
   const box = h('div', {});
@@ -1101,6 +1160,7 @@ function editBooking(b) {
 }
 
 function editTrip() {
+  if (offline()) return;
   const m = S.trip.meta;
   const title = h('input', { required: true, maxLength: 60, value: m.title }), start = h('input', { type: 'date', required: true, value: m.start }), end = h('input', { type: 'date', required: true, value: m.end });
   openSheet('여행 정보', [field('여행 이름', title), h('div', { class: 'two' }, field('가는 날', start), field('오는 날', end)),
@@ -1126,7 +1186,7 @@ async function share() {
 }
 
 const extras = makeExtras({
-  S, h, field, openSheet, toast, save, diff, remove, newId, entries, days, dayName, colorOf, localDay, ls, icRaw, link, near, weather, photosOf, photoField, viewPhotos, bigPhotos, rowText, stillThere, uid, tripNames,
+  S, h, field, openSheet, toast, save, diff, remove, newId, entries, days, dayName, colorOf, localDay, ls, icRaw, link, near, weather, photosOf, photoField, viewPhotos, bigPhotos, rowText, stillThere, uid, tripNames, offline,
   store: () => store, redraw: () => { if (ui && S.trip) { ui.extraTick = (ui.extraTick || 0) + 1; renderTrip(); } },
 });
 
@@ -1143,7 +1203,9 @@ function route() {
 
 try {
   store = await openStore(firebaseConfig);
-  store.onConnection(on => { S.online = on; if (ui) ui.offline.hidden = on; });
+  store.onConnection(on => { linked = on; checkNet(); });
+  for (const e of ['online', 'offline']) addEventListener(e, checkNet);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkNet(); });
   addEventListener('hashchange', route);
   route();
 } catch (e) {

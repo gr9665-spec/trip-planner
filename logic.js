@@ -290,3 +290,19 @@ export function tidyNames(trip) {
   for (const id of Object.keys(trip.online || {})) trip.online[id] = real(trip.online[id]);
   return trip;
 }
+
+/* ---------- 휴무일과 예약 배지 ---------- */
+// closed 는 쉬는 요일을 숫자로 이어 쓴 글자다 (일 0 ~ 토 6, 예: 월·화 휴무 = '12')
+const WEEK = '일월화수목금토';
+const isDay = d => /^\d{4}-\d\d-\d\d$/.test(d || '');
+export const TAGS = { book: '예약필수', ticket: '사전티켓' };
+export const closedDays = item => [1, 2, 3, 4, 5, 6, 0].filter(d => String(item?.closed ?? '').includes(d));
+export const closedOn = (item, day) => isDay(day) && closedDays(item).includes(new Date(day + 'T00:00:00Z').getUTCDay());
+export const weekName = day => WEEK[new Date(day + 'T00:00:00Z').getUTCDay()] + '요일';
+export function placeBadges(item, day) {
+  const off = closedDays(item), hit = closedOn(item, day), out = [];
+  if (hit) out.push({ kind: 'bad', text: weekName(day) + ' 휴무' });
+  if (off.length > (hit ? 1 : 0)) out.push({ kind: 'off', text: off.map(d => WEEK[d]).join('·') + ' 휴무' });
+  if (TAGS[item?.tag]) out.push({ kind: item.tag, text: TAGS[item.tag] + (isDay(item.due) ? ` · ${+item.due.slice(5, 7)}/${+item.due.slice(8)}까지` : '') });
+  return out;
+}

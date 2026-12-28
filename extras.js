@@ -1,11 +1,11 @@
 // 가계부와 여행 기록 화면. 공통 도구는 app.js 가 넘겨준다.
-import { CATS, CURRENCIES, fmt, isOwn, krwOf, money, num, shares, summary, transfers, won } from './money.js';
+import { CATS, CURRENCIES, fmt, isOwn, krwOf, money, num, shares, summary, totalIn, transfers, withRate, won } from './money.js';
 import { composeDay, hasPos } from './logic.js';
 import { sky, skyIcon } from './weather.js';
 import { isPhoto } from './photos.js';
 
 export function makeExtras(t) {
-  const { S, h, field, openSheet, toast, save, diff, remove, newId, entries, days, dayName, colorOf, localDay, ls, icRaw, link, near, weather, photosOf, photoField, viewPhotos, bigPhotos, rowText, stillThere, uid, tripNames } = t;
+  const { S, h, field, openSheet, toast, save, diff, remove, newId, entries, days, dayName, colorOf, localDay, ls, icRaw, link, near, weather, photosOf, photoField, viewPhotos, bigPhotos, rowText, stillThere, uid, tripNames, offline } = t;
 
   /* ---------- 환율 ---------- */
   let rates = ls.get('rates', null), asking = 0;
@@ -24,9 +24,11 @@ export function makeExtras(t) {
   document.addEventListener('visibilitychange', () => { if (!document.hidden && S.trip && S.tab === 'money') loadRates(); });
   const ours = cur => S.trip.rates?.[cur];
   const rateOf = cur => (cur === 'KRW' ? 1 : ours(cur) > 0 ? ours(cur) : rates?.krw?.[cur] || 0);
-  const homeCur = () => {
-    const last = entries(S.trip.costs).sort((a, b) => (b.at || 0) - (a.at || 0)).find(c => c.cur !== 'KRW')?.cur;
-    if (last) return last;
+  const costsNow = () => entries(S.trip.costs).map(c => withRate(c, S.trip.rates));
+  const homeCur = () => entries(S.trip.costs).sort((a, b) => (b.at || 0) - (a.at || 0)).find(c => c.cur !== 'KRW')?.cur || placeCur();
+  // 맨 위 기준 환율과 합계에 쓰는 통화: 여행지 돈 (국내 여행이면 마지막에 쓴 외화)
+  const mainCur = () => { const c = placeCur() === 'KRW' ? homeCur() : placeCur(); return c === 'KRW' ? 'JPY' : c; };
+  const placeCur = () => {
     const p = near();
     if (!hasPos(p)) return 'JPY';
     const box = { KRW: [33, 38.7, 124, 129.7], JPY: [24, 46, 129.7, 146], TWD: [21.8, 25.4, 119.9, 122.1], HKD: [22.1, 22.6, 113.8, 114.5], VND: [8.3, 23.4, 104.4, 109.6], THB: [5.6, 20.5, 97.3, 104.4], SGD: [1.1, 1.5, 103.6, 104.1], PHP: [5, 19, 117, 126.7], USD: [18, 49, -161, -66], GBP: [50, 59, -8, 1.7], EUR: [36, 55, -9.5, 24], AUD: [-44, -10, 112, 154] };
@@ -56,9 +58,31 @@ export function makeExtras(t) {
     run();
     return h('section', { class: 'fx' }, h('h3', {}, '환율 계산'), h('div', { class: 'fxrow' }, h('div', { class: 'fxbox' }, a, sel), h('span', { class: 'eq' }, '='), h('div', { class: 'fxbox' }, b, h('span', {}, '원'))), info);
   }
+  let draft = null; // 환율을 적는 사이 친구가 지출을 넣어 화면이 다시 그려져도 적던 숫자를 지킨다
+  function baseRate() {
+    const cur = mainCur(), [unitName, unit] = CURRENCIES[cur], set = ours(cur) > 0, now = rateOf(cur), shown = now ? String(+(now * unit).toFixed(2)) : '';
+    if (draft && draft.cur !== cur) draft = null;
+    const input = h('input', { id: 'f-rate', inputMode: 'decimal', value: draft ? draft.text : shown, placeholder: '예: 920', disabled: !S.online });
+    input.addEventListener('input', () => { draft = { cur, text: input.value }; });
+    input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) input.blur(); });
+    input.addEventListener('blur', () => setTimeout(() => { if (input.isConnected) draft = null; }));
+    input.addEventListener('change', () => {
+      const text = input.value.trim(), n = num(text);
+      draft = null;
+      if (text === shown) return;
+      if (text && !(n > 0)) { input.value = shown; return toast('환율은 숫자로 적어주세요.'); }
+      save({ [`rates/${cur}`]: text ? n / unit : null });
+      if (S.online) toast(text ? '기준 환율을 바꿨어요. 모든 금액을 다시 계산했어요.' : '오늘 환율로 돌아갔어요.');
+    });
+    if (draft) requestAnimationFrame(() => { if (input.isConnected) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); } });
+    return h('section', { class: 'base' }, h('label', { for: 'f-rate' }, '기준 환율'), h('div', { class: 'baserow' }, h('span', {}, `${fmt(unit)}${unitName} =`), input, h('span', {}, '원'),
+      set ? h('button', { type: 'button', class: 'textbtn', onclick: () => { if (offline()) return; draft = null; save({ [`rates/${cur}`]: null }); toast('오늘 환율로 돌아갔어요.'); } }, '오늘 환율로') : null),
+    h('p', { class: 'hint' }, set ? '우리가 정한 환율이에요. 모든 금액을 이 환율로 계산해요.' : rates ? `${rates.day.slice(5).replace('-', '/')} 환율이에요. 숫자를 고치면 모든 금액이 그 환율로 바뀌어요.` : '환율을 아직 못 받았어요. 직접 적어도 돼요.'));
+  }
   function editRate(cur) {
+    if (offline()) return;
     const unit = CURRENCIES[cur][1], r = h('input', { inputMode: 'decimal', value: ours(cur) ? String(+(ours(cur) * unit).toFixed(4)) : '', placeholder: rateOf(cur) ? fmt(rateOf(cur) * unit, 2) : '예: 830' });
-    openSheet('환율 바꾸기', [h('p', { class: 'hint' }, '실제로 환전한 환율이 있으면 적어주세요. 앞으로 넣는 지출에 적용되고 친구들에게도 똑같이 보여요. 비우면 오늘 환율을 써요.'),
+    openSheet('환율 바꾸기', [h('p', { class: 'hint' }, '실제로 환전한 환율이 있으면 적어주세요. 이 통화로 쓴 지출이 모두 이 환율로 계산되고 친구들에게도 똑같이 보여요. 비우면 원래대로 돌아가요.'),
       field(`${fmt(unit)}${CURRENCIES[cur][0]}은 몇 원인가요?`, r)], '저장', () => {
       const n = num(r.value);
       if (r.value.trim() && !(n > 0)) { toast('숫자로 적어주세요.'); return false; }
@@ -71,6 +95,7 @@ export function makeExtras(t) {
   const sorted = m => Object.entries(m).sort(([a, x], [b, y]) => (x.at || 0) - (y.at || 0) || (a < b ? -1 : 1));
   const myId = m => sorted(m).find(([, x]) => x.name === S.me)?.[0];
   function editMates(then) {
+    if (offline()) return;
     const before = mates(), list = sorted(before).map(([id, m]) => ({ id, name: m.name, at: m.at }));
     const box = h('div', { class: 'mates' }), guess = h('div', { class: 'chips' });
     const seen = [...new Set([S.me, ...tripNames()].filter(Boolean))];
@@ -108,6 +133,7 @@ export function makeExtras(t) {
     return Object.assign(box, { redraw: draw });
   };
   function editCost(c = {}) {
+    if (offline()) return;
     const m = mates();
     if (!Object.keys(m).length) return editMates(() => editCost(c));
     const isNew = !c.id, ds = days(), people = sorted(m).map(([id, x]) => [id, x.name]), today = localDay();
@@ -116,7 +142,9 @@ export function makeExtras(t) {
     const name = h('input', { maxLength: 60, value: c.name || '', placeholder: '예: 미소카츠 점심' }), as = h('p', { class: 'aswon', role: 'status' });
     const day = h('select', {}, h('option', { value: '' }, '여행 전 준비'), ds.map((d, i) => h('option', { value: d }, `${i + 1}일차 (${dayName(d)})`)));
     day.value = ds.includes(c.day) ? c.day : isNew && ds.includes(today) ? today : '';
-    const rate = () => (!isNew && cur.value === c.cur ? c.rate : rateOf(cur.value)) || 0;
+    const memo = h('textarea', { rows: 2, maxLength: 500, value: c.memo || '', placeholder: '예: 카드 결제, 세금 포함' });
+    const kept = () => (!isNew && cur.value === c.cur ? c.rate : rateOf(cur.value)) || 0; // 지출에 저장할 환율
+    const rate = () => ours(cur.value) || kept(); // 화면 계산에 쓰는 환율
     const calcWon = () => {
       const n = num(amount.value);
       const all = krwOf({ amount: n, cur: cur.value, rate: rate() });
@@ -131,7 +159,7 @@ export function makeExtras(t) {
       h('div', { class: 'field' }, h('span', { class: 'lb' }, '낸 사람'), pick(people, () => payer, id => { payer = id; })),
       h('div', { class: 'field' }, h('span', { class: 'lb' }, '누구 몫인가요?', h('button', { type: 'button', class: 'textbtn', onclick: () => { who = new Set(people.map(p => p[0])); whoBox.redraw(); calcWon(); } }, '모두'), h('button', { type: 'button', class: 'textbtn', onclick: () => { who = new Set([payer]); whoBox.redraw(); calcWon(); } }, '낸 사람만')), whoBox,
         h('p', { class: 'hint' }, '한 사람만 고르면 개인 경비로 따로 표시돼요.')),
-      field('날짜', day)], '저장', () => {
+      field('날짜', day), field('메모 (선택)', memo)], '저장', () => {
       const n = num(amount.value);
       if (!(n > 0) || n > 1e12) { toast('금액을 적어주세요.'); return false; }
       if (cur.value !== 'KRW' && !rate()) { toast('환율을 아직 못 받았어요. 잠시 후 다시 해주세요.'); return false; }
@@ -139,7 +167,7 @@ export function makeExtras(t) {
       if (!who.size) { toast('누구 몫인지 골라주세요.'); return false; }
       if (!isNew && !stillThere('costs', c.id)) return;
       const id = c.id || newId(10);
-      const after = { name: name.value.trim() || CATS[cat][0], cat, amount: n, cur: cur.value, rate: cur.value === 'KRW' ? 1 : rate(), day: day.value, payer, who: Object.fromEntries([...who].sort().map(x => [x, true])) };
+      const after = { name: name.value.trim() || CATS[cat][0], cat, amount: n, cur: cur.value, rate: cur.value === 'KRW' ? 1 : kept() || rate(), day: day.value, memo: memo.value.trim(), payer, who: Object.fromEntries([...who].sort().map(x => [x, true])) };
       const patch = diff('costs/' + id, isNew ? {} : c, after);
       if (isNew) Object.assign(patch, { [`costs/${id}/at`]: Date.now(), [`costs/${id}/by`]: S.me || '' });
       if (Object.keys(patch).length) save(patch);
@@ -149,25 +177,25 @@ export function makeExtras(t) {
   /* ---------- 가계부 화면 ---------- */
   function ledger() {
     loadRates();
-    const m = mates(), costs = entries(S.trip.costs), pays = entries(S.trip.pays), sum = summary(costs, pays, m), me = myId(m), ds = days();
+    const m = mates(), costs = costsNow(), pays = entries(S.trip.pays), sum = summary(costs, pays, m), me = myId(m), ds = days(), cur = mainCur(), inCur = totalIn(costs, cur, rateOf(cur));
     const who = id => m[id]?.name || '알 수 없음';
     const cats = Object.entries(sum.cats).filter(([, n]) => n).sort((a, b) => b[1] - a[1]);
-    const head = h('section', { class: 'total' }, h('small', {}, '우리가 쓴 돈'), h('b', {}, won(sum.total)),
+    const head = h('section', { class: 'total' }, h('small', {}, '총 지출'), h('b', {}, won(sum.total)), inCur ? h('p', { class: 'incur' }, `${costs.every(c => c.cur === cur) ? '' : '약 '}${fmt(inCur, cur === 'JPY' || cur === 'VND' ? 0 : 2)}${CURRENCIES[cur][0]}`) : null,
       h('p', {}, me ? `내 몫 ${won(sum.share[me])}` : '', me && sum.total ? ' · ' : '', sum.total ? `공동 ${won(sum.shared)} · 개인 ${won(sum.total - sum.shared)}` : '쓴 돈을 넣으면 여기에 모여요.'),
       cats.length ? h('div', { class: 'catbar', 'aria-hidden': 'true' }, cats.map(([k, n]) => h('i', { style: `flex:${n};background:${CATS[k][1]}` }))) : null,
       cats.length ? h('ul', { class: 'catlist' }, cats.map(([k, n]) => h('li', {}, h('i', { style: `background:${CATS[k][1]}` }), CATS[k][0], h('b', {}, won(n))))) : null);
     const todo = transfers(sum.balance);
     const settle = Object.keys(m).length ? h('section', { class: 'settle' }, h('div', { class: 'h3row' }, h('h3', {}, '정산'), h('button', { class: 'textbtn', onclick: () => editMates() }, `${Object.keys(m).length}명 · 바꾸기`)),
+      costs.length ? h('table', { class: 'people2' }, h('thead', {}, h('tr', {}, ['이름', '낸 돈', '부담할 돈', '남은 정산'].map(x => h('th', { scope: 'col' }, x)))), h('tbody', {}, sorted(m).map(([id, x]) => { const b = sum.balance[id]; return h('tr', {}, h('th', { scope: 'row' }, x.name), h('td', {}, won(sum.paid[id])), h('td', {}, won(sum.share[id])), h('td', { class: b > 0 ? 'get' : b < 0 ? 'give' : '' }, b ? [won(Math.abs(b)), h('small', {}, b > 0 ? '받기' : '보내기')] : '없음')); }))) : null,
       todo.length ? h('ul', {}, todo.map(p => h('li', {}, h('span', {}, h('b', {}, who(p.from)), ' → ', h('b', {}, who(p.to))), h('strong', {}, won(p.amount)),
-        h('button', { class: 'btn', onclick: () => { const id = newId(10); save({ [`pays/${id}`]: { ...p, at: Date.now(), day: localDay() } }); toast('보낸 걸로 적었어요.', '되돌리기', () => save({ [`pays/${id}`]: null })); } }, '보냈어요'))))
+        h('button', { class: 'btn', onclick: () => { if (offline()) return; const id = newId(10); save({ [`pays/${id}`]: { ...p, at: Date.now(), day: localDay() } }); toast('보낸 걸로 적었어요.', '되돌리기', () => save({ [`pays/${id}`]: null })); } }, '보냈어요'))))
         : h('p', { class: 'hint' }, costs.length ? '주고받을 돈이 없어요.' : '지출을 넣으면 누가 누구에게 보낼지 계산해 드려요.'),
-      pays.length ? h('details', {}, h('summary', {}, `보낸 내역 ${pays.length}건`), h('ul', {}, pays.sort((a, b) => b.at - a.at).map(p => h('li', {}, h('span', {}, `${p.day ? dayName(p.day) + ' ' : ''}${who(p.from)} → ${who(p.to)}`), h('strong', {}, won(p.amount)), h('button', { class: 'textbtn', onclick: () => { const { id, ...data } = p; save({ [`pays/${id}`]: null }); toast('보낸 내역을 지웠어요.', '되돌리기', () => save({ [`pays/${id}`]: data })); } }, '지우기'))))) : null,
-      costs.length > 0 && Object.keys(m).length > 1 ? h('p', { class: 'hint' }, '각자 쓴 몫: ', Object.keys(m).length ? sorted(m).map(([id, x]) => `${x.name} ${won(sum.share[id])}`).join(' · ') : '') : null) : null;
+      pays.length ? h('details', {}, h('summary', {}, `보낸 내역 ${pays.length}건`), h('ul', {}, pays.sort((a, b) => b.at - a.at).map(p => h('li', {}, h('span', {}, `${p.day ? dayName(p.day) + ' ' : ''}${who(p.from)} → ${who(p.to)}`), h('strong', {}, won(p.amount)), h('button', { class: 'textbtn', onclick: () => { if (offline()) return; const { id, ...data } = p; save({ [`pays/${id}`]: null }); toast('보낸 내역을 지웠어요.', '되돌리기', () => save({ [`pays/${id}`]: data })); } }, '지우기'))))) : null) : null;
     const group = (label, list) => list.length ? h('section', { class: 'costday' }, h('div', { class: 'h3row' }, h('h3', {}, label), h('span', { class: 'hint' }, won(list.reduce((n, c) => n + krwOf(c), 0)))),
-      h('ul', {}, list.sort((a, b) => (a.at || 0) - (b.at || 0)).map(c => h('li', {}, h('button', { onclick: () => editCost(c) }, h('i', { style: `background:${(CATS[c.cat] || CATS.etc)[1]}` }),
-        h('span', {}, h('b', {}, c.name || CATS.etc[0]), h('small', {}, `${who(c.payer)} 결제 · ${isOwn(c) ? '개인' : Object.keys(shares(c, m)).length === Object.keys(m).length ? '모두' : Object.keys(shares(c, m)).map(who).join(', ')}`)),
+      h('ul', {}, list.sort((a, b) => (a.at || 0) - (b.at || 0)).map(c => h('li', {}, h('button', { onclick: () => editCost({ id: c.id, ...S.trip.costs[c.id] }) }, h('i', { style: `background:${(CATS[c.cat] || CATS.etc)[1]}` }),
+        h('span', {}, h('b', {}, c.name || CATS.etc[0]), h('small', {}, `${who(c.payer)} 결제 · ${isOwn(c) ? '개인' : Object.keys(shares(c, m)).length === Object.keys(m).length ? '모두' : Object.keys(shares(c, m)).map(who).join(', ')}`), c.memo ? h('small', { class: 'cmemo' }, c.memo) : null),
         h('span', { class: 'amt' }, h('b', {}, c.cur === 'KRW' ? won(krwOf(c)) : money(c.amount, c.cur)), c.cur === 'KRW' ? null : h('small', {}, won(krwOf(c))))))))) : null;
-    return h('div', { class: 'ledger' }, head, h('button', { class: 'btn main wide', onclick: () => editCost() }, '+ 지출 넣기'), settle, calculator(),
+    return h('div', { class: 'ledger' }, baseRate(), head, h('button', { class: 'btn main wide', onclick: () => editCost() }, '+ 지출 넣기'), settle, calculator(),
       group('여행 전 준비', costs.filter(c => !ds.includes(c.day))), ds.map((d, i) => group(`${i + 1}일차 · ${dayName(d)}`, costs.filter(c => c.day === d))),
       h('p', { class: 'hint src' }, '환율: ', link('https://www.exchangerate-api.com', '', 'Rates By Exchange Rate API'), ' · 카드사 환율과 조금 다를 수 있어요.'));
   }
@@ -189,6 +217,7 @@ export function makeExtras(t) {
   }
   const TILT = [-2.2, 1.6, -1.1, 2.4, -1.8, 1.2, -2.6, 1.9];
   function editNote(n = {}) {
+    if (offline()) return;
     const isNew = !n.id, ds = days();
     let mood = n.mood || '';
     const text = h('textarea', { rows: 5, maxLength: 1000, value: n.text || '', placeholder: '오늘 제일 좋았던 순간은?', class: 'pen' });

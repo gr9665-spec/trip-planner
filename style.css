@@ -396,3 +396,38 @@ span.leg { color: var(--soft); }
 .plain .row::before, .plain .row::after { display: none; }
 .pin.heartpin { background: none; border: 0; box-shadow: none; color: var(--c); }
 .pin.heartpin svg { width: 26px; height: 26px; display: block; filter: drop-shadow(0 0 1px #fff) drop-shadow(0 0 1px #fff) drop-shadow(0 0 2px #fff); }
+
+/* 휴무일·예약 배지 */
+.badges { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.badge { font-size: 12px; font-weight: 700; line-height: 1.3; padding: 3px 9px; border-radius: 99px; background: var(--fill); color: var(--soft); }
+.badge.b-bad { background: var(--hot); color: #fff; }
+.badge.b-book { background: #fff0c2; color: #7a4b00; }
+.badge.b-ticket { background: #e8f1fe; color: #135bbd; }
+.toggle.on { background: var(--ink); border-color: var(--ink); color: #fff; }
+.clash { margin-top: 10px; padding: 10px 14px; border-radius: 13px; background: #fdecef; color: var(--hot); font-size: 14px; font-weight: 700; }
+.clash:empty { display: none; }
+.two[hidden] { display: none; }
+.week { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; }
+.week button { padding: 0; }
+.offline:not([hidden]) { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; font-weight: 400; padding: 7px 16px; }
+.offline span { white-space: nowrap; }
+
+/* 기준 환율과 사람별 정산 */
+.base { background: var(--fill); border-radius: 22px; padding: 12px 16px; }
+.base label { font-size: 14px; font-weight: 700; }
+.baserow { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-weight: 700; white-space: nowrap; }
+.baserow input { width: 104px; min-width: 0; min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 13px; background: #fff; font-size: 18px; font-weight: 700; text-align: right; }
+.baserow input:focus { border-color: var(--blue); outline: 3px solid #1d74ea26; }
+.baserow input:disabled { background: none; color: var(--soft); }
+.baserow .textbtn { margin-left: auto; }
+.base .hint { font-size: 13px; }
+.total .incur { font-size: 17px; font-weight: 700; color: var(--blue); }
+.people2 { width: 100%; border-collapse: collapse; font-size: 13px; margin: 2px 0 10px; }
+.people2 th, .people2 td { padding: 8px 0 8px 6px; text-align: right; border-bottom: 1px solid var(--line); font-weight: 400; white-space: nowrap; }
+.people2 thead th { color: var(--soft); font-size: 12px; }
+.people2 th:first-child { text-align: left; padding-left: 0; }
+.people2 tbody th { font-weight: 700; font-size: 14px; }
+.people2 small { display: block; font-size: 11px; font-weight: 400; }
+.people2 .get { font-weight: 700; color: var(--blue); }
+.people2 .give { font-weight: 700; color: var(--hot); }
+.costday .cmemo { display: block; white-space: pre-line; }
