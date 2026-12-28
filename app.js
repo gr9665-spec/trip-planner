@@ -1,0 +1,663 @@
+import { firebaseConfig } from './config.js';
+import { openStore, readCache } from './store.js';
+import { searchPlaces } from './places.js';
+import { AIRPORTS } from './airports.js';
+import {
+  composeDay, dateList, distKm, fmtDist, gmapDir, gmapPlace, gmapRoutes, hasPos, mainSegment,
+  moveRow, parsePasted, reorderPatch, segments, sortByDistance, sortByTime,
+} from './logic.js';
+
+const L = window.L;
+const app = document.getElementById('app');
+const sheet = document.getElementById('sheet');
+const toastBox = document.getElementById('toast');
+const COLORS = ['#1d74ea', '#f0526b', '#0a9488', '#8257e6', '#d9660a', '#c2389f', '#4b8a1f', '#5b6472'];
+// 고정된 그림 문자열만 innerHTML 로 넣는다 (사용자 입력은 절대 넣지 않음)
+const svg = (d, extra = '') => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ${extra}>${d}</svg>`;
+const PLANE = svg('<path d="M21 3 3 10.5l7 3.5 3.5 7z"/><path d="m21 3-11 11"/>');
+const BED = svg('<path d="M3 19V6M3 16h18v3M21 16v-3a3 3 0 0 0-3-3h-7v6"/><circle cx="7" cy="11.5" r="1.8"/>');
+const TICKET = svg('<path d="M4 6h16v4a2 2 0 0 0 0 4v4H4v-4a2 2 0 0 0 0-4z"/><path d="M14 6v2M14 11v2M14 16v2"/>');
+const ICONS = {
+  back: svg('<path d="m15 5-7 7 7 7"/>'), go: svg('<path d="M12 3 21 12l-9 9-9-9z"/><path d="M9 14v-2.500h5.500M12.5 9.500l2 2-2 2"/>'),
+  pin: svg('<path d="M12 21s7-6.2 7-11.500A7 7 0 0 0 5 9.500C5 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>'),
+  me: svg('<circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>'),
+  big: svg('<path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/>'), invite: svg('<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.5 2.7-6 6-6s6 2.5 6 6M18.5 8v6M15.5 11h6"/>'),
+  plane: PLANE, bed: BED, ticket: TICKET,
+};
+const ICON = { dep: PLANE, arr: PLANE, in: BED, base: BED, out: BED, etc: TICKET };
+const ic = name => { const e = document.createElement('span'); e.className = 'ic'; e.innerHTML = ICONS[name] || ''; return e; };
+const icRaw = html => { const e = document.createElement('span'); e.className = 'ic'; e.innerHTML = html; return e; };
+const dday = (start, end) => {
+  const n = Math.round((Date.parse(start) - Date.parse(localDay())) / 86400000);
+  return n > 0 ? 'D-' + n : localDay() <= end ? '여행 중' : '다녀왔어요';
+};
+const WD = ['일', '월', '화', '수', '목', '금', '토'];
+
+/* ---------- 작은 도구 ---------- */
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (k === 'style') el.style.cssText = v;
+    else if (k in el && k !== 'list' && k !== 'form') el[k] = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  el.append(...kids.flat(3).filter(k => k !== null && k !== undefined && k !== false));
+  return el;
+}
+const ls = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* 무시 */ } },
+};
+const ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+const newId = n => [...crypto.getRandomValues(new Uint32Array(n))].map(x => ABC[x % ABC.length]).join('');
+const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const dayName = d => { const x = new Date(d + 'T00:00:00Z'); return `${x.getUTCMonth() + 1}/${x.getUTCDate()} ${WD[x.getUTCDay()]}`; };
+const colorOf = i => COLORS[((i % COLORS.length) + COLORS.length) % COLORS.length];
+const link = (href, cls, ...kids) => h('a', { href, class: cls, target: '_blank', rel: 'noopener' }, ...kids);
+
+let toastTimer;
+sheet.addEventListener('close', () => document.body.append(toastBox));
+function toast(msg, action, run) {
+  clearTimeout(toastTimer);
+  (sheet.open ? sheet : document.body).append(toastBox); // 입력 창이 열려 있으면 그 위에 보이게
+  toastBox.replaceChildren(h('span', {}, msg), action ? h('button', { onclick: () => { toastBox.className = ''; run(); } }, action) : '');
+  toastBox.className = 'on';
+  toastTimer = setTimeout(() => { toastBox.className = ''; }, action ? 7000 : 3000);
+}
+
+/* ---------- 상태 ---------- */
+const S = { id: null, trip: null, tab: null, online: true, me: null, loaded: false };
+let uid = ls.get('uid');
+if (!uid) { uid = newId(12); ls.set('uid', uid); }
+let store, stopTrip = () => {}, stopPresence = () => {};
+let ui = null;
+
+const save = patch => store.update(S.id, patch).catch(() => toast('저장하지 못했어요. 잠시 후 다시 시도해 주세요.'));
+const days = () => dateList(S.trip.meta.start, S.trip.meta.end);
+const entries = o => Object.entries(o || {}).map(([id, v]) => ({ id, ...v }));
+const wishItems = () => { const d = days(); return entries(S.trip.items).filter(i => !d.includes(i.day)).sort((a, b) => (a.order ?? 0) - (b.order ?? 0)); };
+
+function near() {
+  const pts = entries(S.trip?.items).concat(entries(S.trip?.bookings).filter(b => b.type !== 'flight')).filter(hasPos);
+  if (hasPos(S.trip?.meta)) return S.trip.meta;
+  return pts[0] || null;
+}
+
+/* ---------- 첫 화면 ---------- */
+function renderHome() {
+  document.title = '같이 짜는 여행 일정';
+  ui = null;
+  const recent = ls.get('recent', []);
+  const today = localDay();
+  const f = {
+    title: h('input', { id: 'f-title', maxLength: 60, required: true, placeholder: '예: 오사카 먹방 여행' }),
+    city: h('input', { id: 'f-city', maxLength: 60, placeholder: '예: 오사카' }),
+    start: h('input', { id: 'f-start', type: 'date', required: true, value: today }),
+    end: h('input', { id: 'f-end', type: 'date', required: true, value: today }),
+  };
+  f.start.addEventListener('change', () => { if (f.end.value < f.start.value) f.end.value = f.start.value; });
+  const btn = h('button', { class: 'btn main wide' }, '일정 만들기');
+  const form = h('form', {
+    class: 'card form', onsubmit: async e => {
+      e.preventDefault();
+      if (f.end.value < f.start.value) return toast('돌아오는 날이 출발일보다 빨라요.');
+      btn.disabled = true;
+      const meta = { title: f.title.value.trim() || '우리 여행', start: f.start.value, end: f.end.value, city: f.city.value.trim() };
+      if (meta.city) {
+        try { const [p] = await searchPlaces(meta.city); if (p) { meta.lat = p.lat; meta.lng = p.lng; } } catch { /* 위치 없이 진행 */ }
+      }
+      const id = newId(22);
+      try { await store.create(id, { meta }); location.hash = 't=' + id; }
+      catch { btn.disabled = false; toast('만들지 못했어요. 인터넷 연결을 확인해 주세요.'); }
+    },
+  },
+  h('h2', {}, '새 여행 만들기'),
+  h('label', { for: 'f-title' }, '여행 이름'), f.title,
+  h('label', { for: 'f-city' }, '여행지'), f.city,
+  h('div', { class: 'two' },
+    h('div', {}, h('label', { for: 'f-start' }, '가는 날'), f.start),
+    h('div', {}, h('label', { for: 'f-end' }, '오는 날'), f.end)),
+  btn);
+  app.replaceChildren(h('main', { class: 'home' },
+    h('div', { class: 'hero' }, h('h1', {}, '이번엔', h('br'), '어디로 갈까요?'),
+      h('p', { class: 'lead' }, '링크 하나로 친구들과 같이 짜는 여행 일정')),
+    recent.length ? h('section', { class: 'recent' }, h('h2', {}, '내 여행'),
+      recent.map((r, i) => h('a', { href: '#t=' + r.id, class: 'trip', style: `--c:${colorOf(i)}` },
+      h('span', { class: 'tripic' }, ic('plane')), h('span', { class: 'tripname' }, h('b', {}, r.title), h('small', {}, `${dayName(r.start)} – ${dayName(r.end)}`)), h('em', {}, dday(r.start, r.end))))) : null,
+    form,
+    store.mode === 'local' ? h('p', { class: 'notice' }, '체험 모드예요. 지금은 이 기기에만 저장되고 친구와 공유되지 않아요.') : null));
+}
+
+function askName(then) {
+  const input = h('input', { id: 'f-me', maxLength: 12, required: true, placeholder: '예: 민지', value: S.me || '' });
+  openSheet('이름을 알려주세요', [
+    h('p', { class: 'hint' }, '친구들에게 보일 이름이에요. 가입은 필요 없어요.'),
+    h('label', { for: 'f-me' }, '이름'), input], '시작하기', () => {
+    S.me = input.value.trim();
+    if (!S.me) return false;
+    ls.set('me', S.me);
+    then();
+  });
+}
+
+/* ---------- 여행 화면 ---------- */
+function openTrip(id) {
+  stopTrip(); stopPresence();
+  Object.assign(S, { id, trip: null, tab: null, loaded: false });
+  ui = null;
+  app.replaceChildren(h('main', { class: 'home' }, h('p', { class: 'lead' }, '일정을 불러오는 중이에요…')));
+  const got = (trip, cached) => {
+    if (S.id !== id) return;
+    if (!trip?.meta?.start) {
+      if (cached) return;
+      if (S.trip) return;
+      app.replaceChildren(h('main', { class: 'home' }, h('h1', {}, '일정을 찾을 수 없어요'),
+        h('p', { class: 'lead' }, '링크가 잘렸을 수 있어요. 친구에게 링크를 다시 받아주세요.'), h('a', { href: '#', class: 'btn main' }, '처음으로')));
+      return;
+    }
+    S.trip = trip;
+    if (!cached) S.loaded = true;
+    const m = trip.meta;
+    ls.set('recent', [{ id, title: m.title, start: m.start, end: m.end }, ...ls.get('recent', []).filter(r => r.id !== id)].slice(0, 12));
+    if (!S.tab) { const t = localDay(); S.tab = days().includes(t) ? t : days()[0]; }
+    renderTrip();
+  };
+  const old = readCache(id);
+  if (old) got(old, true);
+  stopTrip = store.subscribe(id, t => got(t, false), () => toast('일정을 불러오지 못했어요.')) || (() => {});
+  const join = () => { stopPresence = store.presence(id, uid, S.me); };
+  S.me = ls.get('me');
+  if (S.me) join(); else askName(join);
+}
+
+function buildTrip() {
+  ui = {
+    title: h('button', { class: 'title', onclick: editTrip }),
+    people: h('div', { class: 'people' }),
+    offline: h('div', { class: 'offline', hidden: true }, '인터넷이 끊겼어요. 저장된 일정을 보여드리고 있어요.'),
+    tabs: h('nav', { class: 'tabs', 'aria-label': '날짜' }),
+    mapEl: h('div', { class: 'map' }),
+    list: h('section', { class: 'list' }),
+    layer: null, fitKey: '', sortable: null,
+  };
+  const locBtn = h('button', { class: 'round', title: '내 위치', 'aria-label': '내 위치 보기', onclick: locate }, ic('me'));
+  const bigBtn = h('button', {
+    class: 'round big', title: '지도 크게', 'aria-label': '지도 크게 보기', onclick: () => {
+      document.body.classList.toggle('bigmap');
+      setTimeout(() => { ui.map.invalidateSize(); ui.fitKey = ''; drawMap(); }, 60);
+    },
+  }, ic('big'));
+  app.replaceChildren(h('div', { class: 'trip-page' },
+    h('header', {}, h('a', { href: '#', class: 'back', 'aria-label': '처음으로' }, ic('back')), ui.title, ui.people, h('button', { class: 'share', onclick: share }, ic('invite'), '친구 초대')),
+    ui.offline, ui.tabs,
+    h('div', { class: 'body' }, h('div', { class: 'mapwrap' }, ui.mapEl, h('div', { class: 'mapbtns' }, bigBtn, locBtn)), ui.list)));
+  ui.map = makeMap(ui.mapEl);
+  ui.layer = L.layerGroup().addTo(ui.map);
+  const c = near();
+  ui.map.setView(c ? [c.lat, c.lng] : [36.5, 131], c ? 12 : 5);
+}
+
+function makeMap(el) {
+  const m = L.map(el, { zoomControl: false });
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+  }).addTo(m);
+  m.attributionControl.setPrefix('');
+  return m;
+}
+
+function renderTrip() {
+  if (!ui) buildTrip();
+  const { meta } = S.trip;
+  document.title = meta.title;
+  ui.title.replaceChildren(h('b', {}, meta.title), h('small', {}, `${dayName(meta.start)} – ${dayName(meta.end)}`, h('em', {}, dday(meta.start, meta.end))));
+  const others = Object.entries(S.trip.online || {}).filter(([k]) => k !== uid).map(([, n]) => String(n));
+  ui.people.replaceChildren(...others.slice(0, 4).map(n => h('span', { title: n + ' 보는 중' }, n.slice(0, 2))));
+  ui.offline.hidden = S.online;
+
+  const ds = days();
+  if (!['all', 'wish', 'book'].includes(S.tab) && !ds.includes(S.tab)) S.tab = ds[0];
+  const today = localDay();
+  const tab = (id, a, b, color) => h('button', {
+    class: 'tab' + (S.tab === id ? ' on' : ''), 'aria-pressed': String(S.tab === id), style: color ? `--c:${color}` : '',
+    onclick: () => { S.tab = id; ui.fitKey = ''; renderTrip(); ui.list.scrollTop = 0; },
+  }, h('b', {}, a), b ? h('small', {}, b) : null);
+  const wish = wishItems().length;
+  const x = ui.tabs.scrollLeft;
+  ui.tabs.replaceChildren(tab('all', '전체', '한눈에'), tab('book', '예약', '항공·숙소'),
+    ...ds.map((d, i) => tab(d, `${i + 1}일차`, dayName(d) + (d === today ? ' 오늘' : ''), colorOf(i))),
+    tab('wish', '가고 싶은 곳', wish ? wish + '곳' : '날짜 미정'));
+  ui.tabs.scrollLeft = x;
+  if (ui.shownTab !== S.tab) {
+    ui.shownTab = S.tab;
+    const on = ui.tabs.querySelector('.on');
+    ui.tabs.scrollLeft = on.offsetLeft - 60;
+  }
+  if (ui.dragging) return;
+  ui.sortable?.destroy(); ui.sortable = null;
+  if (S.tab === 'all') listAll(ds);
+  else if (S.tab === 'wish') listWish();
+  else if (S.tab === 'book') listBookings(ds);
+  else listDay(S.tab, ds.indexOf(S.tab));
+  drawMap();
+}
+
+/* ---------- 일정 줄 ---------- */
+function rowText(r) {
+  const b = r.booking;
+  switch (r.kind) {
+    case 'place': return { title: r.item.name, sub: r.item.memo };
+    case 'dep': return { title: `${b.from?.name || '출발지'} 출발`, sub: [b.name, `${b.to?.name || '도착지'}행`, b.memo].filter(Boolean).join(' · ') };
+    case 'arr': return { title: `${b.to?.name || '도착지'} 도착`, sub: [b.name, b.memo].filter(Boolean).join(' · ') };
+    case 'in': return { title: b.name, sub: ['체크인', b.memo].filter(Boolean).join(' · ') };
+    case 'out': return { title: b.name, sub: ['체크아웃', b.memo].filter(Boolean).join(' · ') };
+    case 'base': return { title: b.name, sub: '숙소에서 출발' };
+    default: return { title: b.name, sub: b.memo };
+  }
+}
+const target = r => (r.kind === 'place' ? r.item : r.kind === 'dep' ? r.booking.from : r.kind === 'arr' ? r.booking.to : r.booking) || {};
+
+function rowEl(r, n, color, drag) {
+  const t = rowText(r), p = target(r);
+  return h('li', { class: 'row' + (r.src === 'booking' ? ' booked' : ''), 'data-key': r.key, style: `--c:${color}` },
+    h('span', { class: 'num' }, r.src === 'booking' ? icRaw(ICON[r.kind]) : String(n)),
+    h('div', { class: 'place' },
+      h('button', { class: 'what', onclick: () => (r.src === 'item' ? editPlace(r.item) : editBooking(r.booking)) },
+        r.time ? h('time', {}, r.time) : null, h('b', {}, t.title || '이름 없음'), t.sub ? h('small', {}, t.sub) : null),
+      hasPos(p) ? link(gmapDir(p), 'go', ic('go'), '길찾기')
+        : p.gurl || r.kind === 'place' ? link(gmapPlace(p, t.title), 'go', ic('pin'), '구글맵') : null,
+      drag ? h('button', { class: 'grip', 'aria-label': '끌어서 순서 바꾸기', title: '끌어서 순서 바꾸기' }, '⠿') : null));
+}
+
+function listDay(day, idx) {
+  const rows = composeDay(S.trip, day), color = colorOf(idx);
+  const ul = h('ul', { class: 'rows' });
+  let n = 0;
+  rows.forEach((r, i) => {
+    const li = rowEl(r, r.src === 'item' ? ++n : 0, color, true);
+    const next = rows[i + 1];
+    if (next && hasPos(r) && hasPos(next)) {
+      const fly = r.kind === 'dep' && next.kind === 'arr', km = distKm(r, next);
+      if (!fly && km > 0.03) li.append(link(gmapDir(next, r), 'leg', '직선 ', h('b', {}, fmtDist(km)), h('span', {}, '구간 길찾기')));
+    }
+    ul.append(li);
+  });
+  const routes = gmapRoutes(mainSegment(rows));
+  const stay = entries(S.trip.bookings).find(b => b.type === 'stay' && b.inDate <= day && day < b.outDate);
+  ui.list.replaceChildren(
+    h('div', { class: 'dayhead2', style: `--c:${color}` }, h('h2', {}, `${idx + 1}일차`), h('span', {}, dayName(day)),
+      h('div', { class: 'sorts' },
+        rows.length > 2 ? h('button', { onclick: () => resort(day, sortByDistance, '가까운 순서로 정리했어요.') }, '거리순') : null,
+        rows.some(r => r.time) && rows.length > 1 ? h('button', { onclick: () => resort(day, sortByTime, '시간 순서로 정리했어요.') }, '시간순') : null)),
+    rows.length ? ul : h('div', { class: 'empty' }, h('b', {}, '아직 비어 있어요'), h('p', {}, '가고 싶은 장소를 추가하면 지도에 동선이 그려져요.')),
+    h('div', { class: 'adds' }, h('button', { class: 'btn', onclick: () => editPlace({ day }) }, '장소 추가'), h('button', { class: 'btn', onclick: () => editBooking({ date: day }) }, '예약 추가')),
+    routes.length || (stay && hasPos(stay)) ? h('div', { class: 'routes' },
+      routes.map((u, i) => link(u, 'btn main', routes.length > 1 ? `구글맵으로 동선 보기 ${i + 1}` : '구글맵으로 하루 동선 보기')),
+      stay && hasPos(stay) ? link(gmapDir(stay), 'btn', '숙소로 돌아가기') : null) : '');
+  if (rows.length > 1) {
+    ui.sortable = window.Sortable.create(ul, {
+      handle: '.grip', animation: 150, ghostClass: 'ghosted',
+      onStart: () => { ui.dragging = true; },
+      onEnd: e => {
+        ui.dragging = false;
+        // 끄는 사이 친구가 고쳤을 수 있으므로 화면의 앞뒤 줄을 기준으로 자리를 다시 찾는다
+        const cur = composeDay(S.trip, day), key = e.item.dataset.key;
+        const rest = cur.filter(r => r.key !== key).map(r => r.key);
+        const before = e.item.previousElementSibling?.dataset.key, after = e.item.nextElementSibling?.dataset.key;
+        let to = before ? rest.indexOf(before) + 1 : 0;
+        if (before && to === 0) to = after ? Math.max(0, rest.indexOf(after)) : rest.length;
+        if (e.oldIndex !== e.newIndex && cur.some(r => r.key === key)) save(moveRow(cur, day, key, to));
+        else renderTrip();
+      },
+    });
+  }
+}
+
+function resort(day, fn, msg) {
+  const rows = composeDay(S.trip, day), next = fn(rows);
+  if (next.every((r, i) => r.key === rows[i].key)) return toast('이미 정리된 순서예요.');
+  const undo = reorderPatch(rows, day);
+  save(reorderPatch(next, day));
+  toast(msg, '되돌리기', () => save(undo));
+}
+
+function listAll(ds) {
+  ui.list.replaceChildren(...ds.map((d, i) => {
+    const rows = composeDay(S.trip, d);
+    let n = 0;
+    return h('section', { class: 'daybox', style: `--c:${colorOf(i)}` },
+      h('button', { class: 'dayhead', onclick: () => { S.tab = d; ui.fitKey = ''; renderTrip(); } }, h('b', {}, `${i + 1}일차`), dayName(d), h('span', {}, '열기 ›')),
+      rows.length ? h('ul', { class: 'rows' }, rows.map(r => rowEl(r, r.src === 'item' ? ++n : 0, colorOf(i), false))) : h('p', { class: 'hint' }, '일정 없음'));
+  }));
+}
+
+function listWish() {
+  const w = wishItems();
+  ui.list.replaceChildren(
+    h('div', { class: 'tools' }, h('button', { class: 'btn main', onclick: () => editPlace({}) }, '+ 장소')),
+    w.length ? h('ul', { class: 'rows' }, w.map((i, n) => rowEl({ key: 'p:' + i.id, src: 'item', kind: 'place', item: i, time: i.time }, n + 1, '#5b6472', false)))
+      : h('div', { class: 'empty' }, h('b', {}, '가고 싶은 곳을 모아두세요'), h('p', {}, '날짜는 나중에 정해도 돼요. 장소를 눌러 날짜를 고르면 일정으로 옮겨져요.')));
+}
+
+const bookStart = b => (b.type === 'flight' ? b.depDate + (b.depTime || '') : b.type === 'stay' ? b.inDate + (b.inTime || '') : b.date + (b.time || '')) || '';
+function listBookings(ds) {
+  const bs = entries(S.trip.bookings).sort((a, b) => bookStart(a).localeCompare(bookStart(b)));
+  const when = (d, t) => (d ? dayName(d) : '날짜 미정') + (t ? ' ' + t : '');
+  const card = b => {
+    const out = ![b.depDate, b.arrDate, b.inDate, b.outDate, b.date].some(d => ds.includes(d));
+    const body = b.type === 'flight'
+      ? h('div', { class: 'fly' }, h('div', {}, h('b', {}, b.from?.name || '출발지'), when(b.depDate, b.depTime)), h('i', {}), h('div', {}, h('b', {}, b.to?.name || '도착지'), when(b.arrDate, b.arrTime)))
+      : b.type === 'stay' ? h('p', {}, `체크인 ${when(b.inDate, b.inTime)}`, h('br'), `체크아웃 ${when(b.outDate, b.outTime)}`)
+        : h('p', {}, when(b.date, b.time));
+    const to = b.type === 'flight' ? b.from : b;
+    return h('article', { class: 'book' },
+      h('button', { class: 'what', onclick: () => editBooking(b) }, h('b', { class: 'bname' }, ic(b.type === 'flight' ? 'plane' : b.type === 'stay' ? 'bed' : 'ticket'), b.name || '항공편'), body,
+        b.memo ? h('small', {}, b.memo) : null, out ? h('small', { class: 'warn' }, '여행 기간 밖의 예약이라 일정에는 보이지 않아요.') : null),
+      hasPos(to) ? link(gmapDir(to), 'go', b.type === 'flight' ? '공항 길찾기' : '길찾기') : null);
+  };
+  ui.list.replaceChildren(
+    h('div', { class: 'tools' }, ...[['flight', '+ 항공'], ['stay', '+ 숙소'], ['etc', '+ 식당·티켓']].map(([type, t]) => h('button', { class: 'btn', onclick: () => editBooking({ type }) }, t))),
+    ...(bs.length ? bs.map(card) : [h('div', { class: 'empty' }, h('b', {}, '예약한 내용을 넣어두세요'), h('p', {}, '항공권과 숙소를 넣으면 해당 날짜 일정과 지도에 자동으로 나타나요.'))]));
+}
+
+/* ---------- 지도 ---------- */
+function drawMap() {
+  const layer = ui.layer;
+  layer.clearLayers();
+  const ds = days();
+  let fit = [];
+  const mark = (r, label, color, title) => {
+    const icon = L.divIcon({ className: '', html: `<div class="pin${typeof label === 'number' ? '' : ' booked'}" style="--c:${color}">${label}</div>`, iconSize: [30, 30], iconAnchor: [15, 15] });
+    const p = target(r);
+    L.marker([r.lat, r.lng], { icon, title, alt: title }).addTo(layer)
+      .bindPopup(h('div', { class: 'pop' }, h('b', {}, title), r.time ? h('span', {}, r.time) : null,
+        h('div', {}, link(gmapDir(p), 'btn main', '길찾기'), link(gmapPlace(p, title), 'btn', '장소 정보'))));
+  };
+  const day = (d, i) => {
+    const rows = composeDay(S.trip, d), color = colorOf(i);
+    let n = 0;
+    for (const r of rows) {
+      const label = r.src === 'item' ? ++n : ICON[r.kind];
+      if (hasPos(r)) mark(r, label, color, rowText(r).title || '');
+    }
+    for (const s of segments(rows)) if (s.length > 1) L.polyline(s.map(r => [r.lat, r.lng]), { color, weight: 4, opacity: 0.75, dashArray: '2 8' }).addTo(layer);
+    // 공항은 멀리 있어 시내가 작게 보이므로, 다른 장소가 있으면 화면 맞춤에서 뺀다
+    const seg = mainSegment(rows), town = seg.filter(r => r.kind !== 'dep' && r.kind !== 'arr');
+    fit.push(...(town.length ? town : seg));
+  };
+  if (S.tab === 'all') ds.forEach(day);
+  else if (S.tab === 'wish') { fit = wishItems().filter(hasPos).map(i => ({ ...i, kind: 'place', item: i })); wishItems().forEach((i, n) => { if (hasPos(i)) mark({ ...i, kind: 'place', item: i }, n + 1, '#5b6472', i.name || ''); }); }
+  else if (S.tab === 'book') {
+    for (const b of entries(S.trip.bookings)) {
+      if (b.type === 'flight') { for (const k of ['from', 'to']) if (hasPos(b[k])) mark({ ...b[k], kind: k === 'from' ? 'dep' : 'arr', booking: b }, PLANE, '#1d74ea', b[k].name || ''); }
+      else if (hasPos(b)) { mark({ ...b, kind: b.type === 'stay' ? 'in' : 'etc', booking: b }, b.type === 'stay' ? BED : TICKET, '#1d74ea', b.name || ''); fit.push(b); }
+    }
+  } else day(S.tab, ds.indexOf(S.tab));
+  const key = S.tab + fit.map(p => `${p.lat},${p.lng}`).sort().join('|');
+  if (key === ui.fitKey) return;
+  ui.fitKey = key;
+  if (fit.length) ui.map.fitBounds(fit.map(p => [p.lat, p.lng]), { padding: [36, 36], maxZoom: 15, animate: false });
+  else { const c = near(); if (c) ui.map.setView([c.lat, c.lng], 12, { animate: false }); }
+}
+
+let watching = null, meMark = null;
+function locate() {
+  if (!navigator.geolocation) return toast('이 브라우저에서는 위치를 볼 수 없어요.');
+  if (meMark && ui.map.hasLayer(meMark)) return ui.map.setView(meMark.getLatLng(), Math.max(15, ui.map.getZoom()));
+  if (watching !== null) navigator.geolocation.clearWatch(watching);
+  toast('내 위치를 찾는 중이에요…');
+  let first = true;
+  watching = navigator.geolocation.watchPosition(p => {
+    if (!ui) return;
+    const at = [p.coords.latitude, p.coords.longitude];
+    if (!meMark || !ui.map.hasLayer(meMark)) meMark = L.marker(at, { icon: L.divIcon({ className: '', html: '<div class="me"></div>', iconSize: [20, 20], iconAnchor: [10, 10] }), title: '내 위치', zIndexOffset: 1000 }).addTo(ui.map);
+    meMark.setLatLng(at);
+    if (first) { first = false; ui.map.setView(at, 15); toastBox.className = ''; }
+  }, e => toast(e.code === 1 ? '위치 권한을 허용하면 내 위치가 보여요.' : '지금은 위치를 찾지 못했어요.'), { enableHighAccuracy: true, maximumAge: 15000, timeout: 20000 });
+}
+
+/* ---------- 입력 창 ---------- */
+function openSheet(title, body, okText, onOk, onDelete) {
+  const close = () => sheet.close();
+  sheet.replaceChildren(h('form', {
+    method: 'dialog', class: 'form', onsubmit: e => { e.preventDefault(); if (onOk() !== false) close(); },
+  },
+  h('div', { class: 'sheethead' }, h('h2', {}, title), h('button', { type: 'button', class: 'x', 'aria-label': '닫기', onclick: close }, '×')),
+  h('div', { class: 'sheetbody' }, body),
+  h('div', { class: 'sheetfoot' }, onDelete ? h('button', { type: 'button', class: 'btn del', onclick: () => { onDelete(); close(); } }, '삭제') : null, h('button', { class: 'btn main wide' }, okText))));
+  if (!sheet.open) sheet.showModal();
+}
+
+let fid = 0;
+function field(label, el) {
+  el.id ||= 'x' + ++fid;
+  return h('div', { class: 'field' }, h('label', { for: el.id }, label), el);
+}
+
+// 장소 고르기: 검색 / 지도 누르기 / 구글맵 주소·좌표 붙여넣기
+function placePicker(init, onName) {
+  const v = { addr: init.addr, lat: init.lat, lng: init.lng, gurl: init.gurl };
+  const input = h('input', { type: 'search', enterKeyHint: 'search', placeholder: '장소 이름 또는 구글맵 주소', 'aria-label': '장소 검색' });
+  const state = h('p', { class: 'hint' }), results = h('ul', { class: 'found' }), mapEl = h('div', { class: 'minimap' });
+  let map, pin;
+  const show = zoom => {
+    if (!hasPos(v) || !map) return;
+    if (!pin) pin = L.marker([v.lat, v.lng], { icon: L.divIcon({ className: '', html: '<div class="pin" style="--c:#f0526b">✓</div>', iconSize: [30, 30], iconAnchor: [15, 15] }) }).addTo(map);
+    pin.setLatLng([v.lat, v.lng]);
+    if (zoom) map.setView([v.lat, v.lng], 16);
+  };
+  const pick = (p, msg) => {
+    Object.assign(v, { addr: p.addr || '', lat: p.lat, lng: p.lng, gurl: p.gurl });
+    if (p.name) onName(p.name);
+    results.replaceChildren();
+    state.textContent = msg;
+    show(true);
+  };
+  const run = async () => {
+    const q = input.value.trim();
+    if (!q) return;
+    results.replaceChildren();
+    const g = parsePasted(q);
+    if (g && hasPos(g)) return pick(g, '위치를 가져왔어요.');
+    if (g) {
+      v.gurl = g.gurl;
+      if (g.name) onName(g.name);
+      state.textContent = '짧은 구글맵 링크에는 좌표가 없어요. 링크는 저장해 둘게요. 아래 지도를 눌러 위치도 찍어주세요.';
+      return;
+    }
+    state.textContent = '찾는 중이에요…';
+    try {
+      const got = await searchPlaces(q, near());
+      state.textContent = got.length ? '맞는 곳을 골라주세요.' : '찾지 못했어요. 영어나 현지어로 검색하거나, 아래 지도를 눌러 위치를 찍어주세요.';
+      results.replaceChildren(...got.map(p => h('li', {}, h('button', { type: 'button', onclick: () => pick(p, '선택했어요: ' + p.name) }, h('b', {}, p.name), h('small', {}, p.addr)))));
+      if (!got.length) onName(q);
+    } catch { state.textContent = '검색이 잠시 안 돼요. 아래 지도를 눌러 위치를 찍어주세요.'; }
+  };
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (!e.isComposing) run(); } });
+  state.textContent = hasPos(v) ? '위치가 등록돼 있어요. 지도를 누르면 바꿀 수 있어요.' : '검색하거나 지도를 눌러 위치를 정하세요.';
+  const el = h('div', { class: 'picker' }, h('div', { class: 'searchbar' }, input, h('button', { type: 'button', class: 'btn', onclick: run }, '검색')), state, results, mapEl);
+  requestAnimationFrame(() => {
+    if (!mapEl.isConnected) return;
+    map = makeMap(mapEl);
+    const c = hasPos(v) ? v : near();
+    map.setView(c ? [c.lat, c.lng] : [36.5, 131], hasPos(v) ? 16 : c ? 12 : 4);
+    show(false);
+    map.on('click', e => {
+      Object.assign(v, { lat: +e.latlng.lat.toFixed(6), lng: +e.latlng.lng.toFixed(6), addr: '' });
+      state.textContent = '지도에서 찍은 위치로 정했어요.';
+      show(false);
+    });
+  });
+  return { el, value: v };
+}
+
+function autoName(el, start) {
+  let auto = !start;
+  el.addEventListener('input', () => { auto = !el.value; });
+  return name => { if (auto) el.value = name.slice(0, 120); };
+}
+
+// 바뀐 칸만 저장해서 친구가 고친 다른 칸을 덮어쓰지 않는다
+function diff(base, before, after) {
+  const patch = {};
+  for (const [k, v] of Object.entries(after)) {
+    const a = v === '' || v === undefined ? null : v, b = before[k] === '' || before[k] === undefined ? null : before[k];
+    if (JSON.stringify(a) !== JSON.stringify(b)) patch[`${base}/${k}`] = a;
+  }
+  return patch;
+}
+
+function remove(kind, obj) {
+  const { id, ...data } = obj;
+  save({ [`${kind}/${id}`]: null });
+  toast(`'${data.name || '항목'}' 삭제했어요.`, '되돌리기', () => save({ [`${kind}/${id}`]: data }));
+}
+
+const stillThere = (kind, id) => S.trip[kind]?.[id] || (toast('친구가 방금 삭제한 항목이에요.'), false);
+
+function editPlace(item) {
+  const isNew = !item.id, ds = days();
+  const name = h('input', { required: true, maxLength: 120, value: item.name || '', placeholder: '예: 도톤보리' });
+  const picker = placePicker(item, autoName(name, item.name));
+  const day = h('select', {}, h('option', { value: '' }, '날짜 미정'), ds.map((d, i) => h('option', { value: d }, `${i + 1}일차 (${dayName(d)})`)));
+  day.value = ds.includes(item.day) ? item.day : '';
+  const time = h('input', { type: 'time', value: item.time || '' });
+  const memo = h('textarea', { rows: 3, maxLength: 1000, value: item.memo || '', placeholder: '먹을 메뉴, 영업시간, 준비물 등' });
+  openSheet(isNew ? '장소 추가' : '장소 수정', [picker.el, field('이름', name),
+    h('div', { class: 'two' }, field('날짜', day), field('시간 (선택)', time)), field('메모', memo)], '저장', () => {
+    if (!name.value.trim()) { toast('장소 이름을 적어주세요.'); return false; }
+    if (!isNew && !stillThere('items', item.id)) return;
+    const id = item.id || newId(10);
+    const after = { name: name.value.trim(), day: day.value, time: time.value, memo: memo.value.trim(), ...picker.value };
+    const patch = diff('items/' + id, item.id ? item : {}, after);
+    if (isNew || `items/${id}/day` in patch) {
+      const last = day.value ? composeDay(S.trip, day.value) : wishItems();
+      patch[`items/${id}/order`] = (last[last.length - 1]?.order ?? -1) + 1;
+    }
+    if (isNew) patch[`items/${id}/by`] = S.me || '';
+    if (Object.keys(patch).length) save(patch);
+  }, isNew ? null : () => remove('items', item));
+}
+
+const airLabel = a => `${a[1]} (${a[0]})`;
+function airportInput(cur) {
+  if (!document.getElementById('airports')) document.body.append(h('datalist', { id: 'airports' }, AIRPORTS.map(a => h('option', { value: airLabel(a) }))));
+  const el = h('input', { list: 'airports', maxLength: 60, placeholder: '예: 오사카', value: cur ? (cur.code ? `${cur.name} (${cur.code})` : cur.name) : '' });
+  const read = () => {
+    const s = el.value.trim();
+    if (!s) return null;
+    const code = s.match(/\(?\b([A-Za-z]{3})\)?$/)?.[1].toUpperCase();
+    const a = AIRPORTS.find(x => x[0] === code) || AIRPORTS.find(x => x[1] === s) || (hits => (hits.length === 1 ? hits[0] : null))(AIRPORTS.filter(x => x[1].includes(s)));
+    return a ? { name: a[1], code: a[0], lat: a[2], lng: a[3] } : { name: s };
+  };
+  el.addEventListener('change', () => { const a = read(); if (a?.code) el.value = `${a.name} (${a.code})`; });
+  return { el, read };
+}
+
+function editBooking(b) {
+  const isNew = !b.id, m = S.trip.meta;
+  let type = b.type || 'etc', read;
+  const box = h('div', {});
+  const memo = h('textarea', { rows: 2, maxLength: 1000, value: b.memo || '', placeholder: '터미널, 좌석, 연락처 등' });
+  const date = v => h('input', { type: 'date', value: v || '', required: true });
+  const time = v => h('input', { type: 'time', value: v || '' });
+  const draw = () => {
+    if (type === 'flight') {
+      const name = h('input', { maxLength: 120, value: b.name || '', placeholder: '예: 대한항공 KE723' });
+      const from = airportInput(b.from), to = airportInput(b.to);
+      const dd = date(b.depDate || b.date || m.start), dt = time(b.depTime), ad = date(b.arrDate || b.date || m.start), at = time(b.arrTime);
+      dd.addEventListener('change', () => { if (ad.value < dd.value) ad.value = dd.value; });
+      box.replaceChildren(field('항공편', name),
+        h('div', { class: 'two' }, field('출발 공항', from.el), field('도착 공항', to.el)),
+        h('div', { class: 'two' }, field('출발 날짜', dd), field('출발 시간', dt)),
+        h('div', { class: 'two' }, field('도착 날짜', ad), field('도착 시간 (현지)', at)));
+      read = () => {
+        if (!from.read() || !to.read()) { toast('출발·도착 공항을 적어주세요.'); return null; }
+        if (Date.parse(dd.value) - Date.parse(ad.value) > 86400000) { toast('도착 날짜를 확인해 주세요.'); return null; }
+        return { name: name.value.trim(), from: from.read(), to: to.read(), depDate: dd.value, depTime: dt.value, arrDate: ad.value, arrTime: at.value };
+      };
+    } else {
+      const stay = type === 'stay';
+      const name = h('input', { required: true, maxLength: 120, value: b.name || '', placeholder: stay ? '예: 호텔 이름' : '예: 유니버설 스튜디오 입장권' });
+      const picker = placePicker(b, autoName(name, b.name));
+      if (stay) {
+        const id = date(b.inDate || b.date || m.start), it = time(b.inTime || (isNew ? '15:00' : '')), od = date(b.outDate || m.end), ot = time(b.outTime || (isNew ? '11:00' : ''));
+        box.replaceChildren(picker.el, field('숙소 이름', name),
+          h('div', { class: 'two' }, field('체크인 날짜', id), field('체크인 시간', it)),
+          h('div', { class: 'two' }, field('체크아웃 날짜', od), field('체크아웃 시간', ot)));
+        read = () => {
+          if (od.value <= id.value) { toast('체크아웃은 체크인 다음 날부터 가능해요.'); return null; }
+          return { name: name.value.trim(), ...picker.value, inDate: id.value, inTime: it.value, outDate: od.value, outTime: ot.value };
+        };
+      } else {
+        const d = date(b.date || m.start), t = time(b.time);
+        box.replaceChildren(picker.el, field('예약 이름', name), h('div', { class: 'two' }, field('날짜', d), field('시간', t)));
+        read = () => ({ name: name.value.trim(), ...picker.value, date: d.value, time: t.value });
+      }
+    }
+  };
+  const seg = h('div', { class: 'seg' });
+  const drawSeg = () => seg.replaceChildren(...[['flight', '항공'], ['stay', '숙소'], ['etc', '식당·티켓']].map(([k, t]) => h('button', {
+    type: 'button', 'aria-pressed': String(type === k), class: type === k ? 'on' : '', onclick: () => { type = k; drawSeg(); draw(); },
+  }, t)));
+  drawSeg(); draw();
+  openSheet(isNew ? '예약 추가' : '예약 수정', [isNew ? seg : null, box, field('메모', memo),
+    h('p', { class: 'hint' }, '링크를 아는 사람은 모두 볼 수 있어요. 여권번호, 예약번호, 결제 정보는 적지 마세요.')], '저장', () => {
+    const got = read();
+    if (!got) return false;
+    if (!isNew && !stillThere('bookings', b.id)) return;
+    const id = b.id || newId(10);
+    const patch = diff('bookings/' + id, isNew ? {} : b, { type, ...got, memo: memo.value.trim() });
+    // 날짜나 시간이 바뀌면 손으로 옮긴 자리를 풀고 새 시간에 맞춰 다시 놓는다
+    if (!isNew && b.ord && Object.keys(patch).some(k => /(Date|Time|date|time)$/.test(k))) patch[`bookings/${id}/ord`] = null;
+    if (Object.keys(patch).length) save(patch);
+    if (isNew) toast('예약을 일정에 넣었어요.');
+  }, isNew ? null : () => remove('bookings', b));
+}
+
+function editTrip() {
+  const m = S.trip.meta;
+  const title = h('input', { required: true, maxLength: 60, value: m.title }), start = h('input', { type: 'date', required: true, value: m.start }), end = h('input', { type: 'date', required: true, value: m.end });
+  openSheet('여행 정보', [field('여행 이름', title), h('div', { class: 'two' }, field('가는 날', start), field('오는 날', end)),
+    h('p', { class: 'hint' }, "기간을 줄여도 장소는 지워지지 않고 '가고 싶은 곳'으로 옮겨져요."),
+    h('button', { type: 'button', class: 'btn', onclick: () => { sheet.close(); askName(() => { stopPresence(); stopPresence = store.presence(S.id, uid, S.me); }); } }, `내 이름 바꾸기 (${S.me || '없음'})`)], '저장', () => {
+    if (end.value < start.value) { toast('돌아오는 날이 출발일보다 빨라요.'); return false; }
+    const p = diff('meta', m, { title: title.value.trim() || m.title, start: start.value, end: end.value });
+    if (Object.keys(p).length) save(p);
+  });
+}
+
+async function share() {
+  if (store.mode === 'local') return toast('체험 모드에서는 친구와 공유할 수 없어요.');
+  const data = { title: S.trip.meta.title, text: `${S.trip.meta.title} 일정 같이 짜요`, url: location.href };
+  if (navigator.share && matchMedia('(pointer: coarse)').matches) {
+    try { return await navigator.share(data); } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  try { await navigator.clipboard.writeText(location.href); toast('링크를 복사했어요. 친구에게 보내주세요.'); }
+  catch { openSheet('친구 초대', [h('p', {}, '아래 주소를 복사해 보내주세요.'), h('input', { readOnly: true, value: location.href })], '닫기', () => {}); }
+}
+
+/* ---------- 시작 ---------- */
+function route() {
+  document.body.classList.remove('bigmap');
+  if (sheet.open) sheet.close();
+  const id = location.hash.match(/^#t=([A-Za-z0-9]{22})$/)?.[1];
+  if (id) return openTrip(id);
+  stopTrip(); stopPresence(); stopTrip = stopPresence = () => {};
+  S.id = null;
+  renderHome();
+}
+
+try {
+  store = await openStore(firebaseConfig);
+  store.onConnection(on => { S.online = on; if (ui) ui.offline.hidden = on; });
+  addEventListener('hashchange', route);
+  route();
+} catch (e) {
+  console.error(e);
+  app.replaceChildren(h('main', { class: 'home' }, h('h1', {}, '열지 못했어요'), h('p', { class: 'lead' }, '인터넷 연결을 확인하고 새로고침해 주세요.')));
+}
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

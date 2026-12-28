@@ -1,0 +1,23 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "trips": {
+      "$trip": {
+        ".read": "$trip.length === 22",
+        ".write": "$trip.length === 22 && newData.child('meta/title').isString()",
+        "meta": {
+          "title": { ".validate": "newData.isString() && newData.val().length <= 60" }
+        },
+        "items": { "$id": {
+          "name": { ".validate": "newData.isString() && newData.val().length <= 120" },
+          "memo": { ".validate": "newData.isString() && newData.val().length <= 1000" }
+        } },
+        "bookings": { "$id": {
+          "name": { ".validate": "newData.isString() && newData.val().length <= 120" },
+          "memo": { ".validate": "newData.isString() && newData.val().length <= 1000" }
+        } }
+      }
+    }
+  }
+}
