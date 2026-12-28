@@ -2,7 +2,7 @@ import { firebaseConfig } from './config.js';
 import { dropCache, openStore, readCache } from './store.js';
 import { searchPlaces } from './places.js';
 import { AIRPORTS } from './airports.js';
-import { findFlight, parseFlightNo } from './flights.js';
+import { findFlight, parseFlightNo, routeMismatch } from './flights.js';
 import {
   composeDay, dateList, distKm, fmtDist, gmapDir, gmapPlace, gmapRoutes, hasPos, mainSegment,
   moveRow, parsePasted, reorderPatch, segments, sortByDistance, sortByTime,
@@ -639,8 +639,18 @@ function editBooking(b) {
           if (parseFlightNo(name.value)?.no !== no.no) msg.textContent = '';
           else if (!f) msg.replaceChildren('이 편명은 노선 기록이 없어요. 공항을 직접 골라주세요. ', times);
           else {
-            name.value = f.name; from.set(f.from); to.set(f.to);
-            msg.replaceChildren(`${f.from.name} → ${f.to.name} 노선이에요. 예약 내역과 같은지 확인하고 시간을 적어주세요. `, times);
+            const put = x => {
+              from.set(x.from); to.set(x.to);
+              msg.replaceChildren(`${x.from.name} → ${x.to.name} 노선으로 넣었어요. 예약 내역과 같은지 확인하고 시간을 적어주세요. `, times);
+            };
+            name.value = f.name;
+            const fixed = routeMismatch(f, m);
+            if (!fixed) put(f);
+            else {
+              const pick = x => h('button', { type: 'button', class: 'btn', onclick: () => put(x) }, `${x.from.name} → ${x.to.name}`);
+              from.el.value = to.el.value = '';
+              msg.replaceChildren(`노선 기록이 여행지(${fixed.there.name})와 달라요. 예약 내역에 맞는 노선을 골라주세요.`, h('span', { class: 'picks' }, pick(fixed), pick(f)));
+            }
           }
         } catch (e) { console.error(e); msg.textContent = '지금은 불러오지 못했어요. 공항을 직접 골라주세요.'; }
         asked = ''; btn.disabled = false;

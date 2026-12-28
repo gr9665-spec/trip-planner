@@ -200,3 +200,4 @@ dialog form { display: flex; flex-direction: column; max-height: 92dvh; }
 .lookup .btn { flex: none; }
 .lookup .hint { margin: 0; }
 .lookup a { color: var(--blue); font-weight: 700; white-space: nowrap; }
+.picks { display: grid; gap: 6px; margin-top: 8px; }
