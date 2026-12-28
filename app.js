@@ -611,7 +611,7 @@ function photoField(o) {
   };
 }
 
-function rowEl(r, n, color, drag) {
+function rowEl(r, n, color, drag, hotels) {
   const t = rowText(r), p = target(r);
   return h('li', { class: 'row' + (r.src === 'booking' ? ' booked' : ''), 'data-key': r.key, style: `--c:${color}` },
     h('span', { class: 'num' }, r.src === 'booking' ? icRaw(rowIcon(r)) : String(n)),
@@ -622,7 +622,8 @@ function rowEl(r, n, color, drag) {
         : p.gurl || r.kind === 'place' || (r.booking?.type === 'move' && p.name) ? link(gmapPlace(p, r.kind === 'place' ? t.title : p.name || t.title), 'go', ic('pin'), '구글맵') : null,
       r.src === 'item' && r.item.by && (S.tab === 'wish' || r.item.by !== S.me) ? h('span', { class: 'by' }, r.item.by) : null,
       drag ? h('button', { class: 'grip', 'aria-label': '끌어서 순서 바꾸기', title: '끌어서 순서 바꾸기' }, '⠿') : null,
-      ['place', 'dep', 'in', 'etc'].includes(r.kind) ? photoStrip(r.src === 'item' ? r.item : r.booking) : null));
+      ['place', 'dep', 'in', 'etc'].includes(r.kind) ? photoStrip(r.src === 'item' ? r.item : r.booking) : null,
+      hotels ? stayDistances(r.item, hotels) : null));
 }
 
 function listDay(day, idx) {
@@ -688,11 +689,22 @@ function listAll(ds) {
   }));
 }
 
+// 예약해 둔 숙소들. 숙소마다 색을 달리해 지도 핀과 목록의 거리가 짝이 맞게 한다
+const STAY_COLORS = ['#d9660a', '#8257e6', '#c2389f', '#0a9488'];
+const stays = () => entries(S.trip.bookings).filter(b => b.type === 'stay' && hasPos(b)).sort((a, b) => (a.inDate || '').localeCompare(b.inDate || ''))
+  .filter((b, i, all) => all.findIndex(x => distKm(x, b) < 0.05) === i).map((b, i) => ({ ...b, color: STAY_COLORS[i % STAY_COLORS.length] }));
+function stayDistances(item, list) {
+  if (!hasPos(item) || !list.length) return null;
+  return h('div', { class: 'stayways' }, list.map(b => ({ b, km: distKm(b, item) })).sort((x, y) => x.km - y.km).map(({ b, km }) =>
+    link(gmapDir(item, b), 'stayway', h('span', { class: 'sr' }, '숙소 '), h('i', { style: `--c:${b.color}` }, icRaw(BED)), h('span', { class: 'nm' }, b.name || '숙소'), h('b', {}, fmtDist(km)))));
+}
 function listWish() {
-  const w = wishItems();
+  const w = wishItems(), hotels = stays();
   ui.list.replaceChildren(
     h('div', { class: 'tools' }, h('button', { class: 'btn main', onclick: () => editPlace({}) }, '+ 장소')),
-    w.length ? h('ul', { class: 'rows' }, w.map((i, n) => rowEl({ key: 'p:' + i.id, src: 'item', kind: 'place', item: i, time: i.time }, n + 1, '#5b6472', false)))
+    hotels.length ? h('div', { class: 'staykey' }, hotels.map(b => h('button', { type: 'button', style: `--c:${b.color}`, 'aria-label': `${b.name || '숙소'} 지도에서 보기`, onclick: () => ui.map.setView([b.lat, b.lng], 15) }, icRaw(BED), h('span', {}, b.name || '숙소')))) : '',
+    w.length && hotels.length ? h('p', { class: 'hint stayhint' }, '숙소를 누르면 지도에서 보여요. 거리는 직선거리이고, 누르면 구글맵 길찾기가 열려요.') : '',
+    w.length ? h('ul', { class: 'rows' }, w.map((i, n) => rowEl({ key: 'p:' + i.id, src: 'item', kind: 'place', item: i, time: i.time }, n + 1, '#5b6472', false, hotels)))
       : h('div', { class: 'empty' }, h('b', {}, '가고 싶은 곳을 모아두세요'), h('p', {}, '날짜는 나중에 정해도 돼요. 장소를 눌러 날짜를 고르면 일정으로 옮겨져요.')));
 }
 
@@ -726,10 +738,10 @@ function drawMap() {
   layer.clearLayers();
   const ds = days();
   let fit = [];
-  const mark = (r, label, color, title) => {
-    const icon = L.divIcon({ className: '', html: `<div class="pin${typeof label === 'number' ? '' : ' booked'}" style="--c:${color}">${label}</div>`, iconSize: [30, 30], iconAnchor: [15, 15] });
+  const mark = (r, label, color, title, stay) => {
+    const icon = stay ? L.divIcon({ className: '', html: h('div', { class: 'staypin', style: `--c:${color}` }, icRaw(BED), h('span', {}, title)), iconSize: [38, 38], iconAnchor: [19, 19] }) : L.divIcon({ className: '', html: `<div class="pin${typeof label === 'number' ? '' : ' booked'}" style="--c:${color}">${label}</div>`, iconSize: [30, 30], iconAnchor: [15, 15] });
     const p = target(r);
-    L.marker([r.lat, r.lng], { icon, title, alt: title }).addTo(layer)
+    L.marker([r.lat, r.lng], { icon, title, alt: title, zIndexOffset: stay ? 500 : 0 }).addTo(layer)
       .bindPopup(h('div', { class: 'pop' }, h('b', {}, title), r.time ? h('span', {}, r.time) : null,
         h('div', {}, link(gmapDir(p), 'btn main', '길찾기'), link(gmapPlace(p, title), 'btn', '장소 정보'))));
   };
@@ -746,7 +758,13 @@ function drawMap() {
     fit.push(...(town.length ? town : seg));
   };
   if (S.tab === 'all') ds.forEach(day);
-  else if (S.tab === 'wish') { fit = wishItems().filter(hasPos).map(i => ({ ...i, kind: 'place', item: i })); wishItems().forEach((i, n) => { if (hasPos(i)) mark({ ...i, kind: 'place', item: i }, n + 1, '#5b6472', i.name || ''); }); }
+  else if (S.tab === 'wish') {
+    fit = wishItems().filter(hasPos).map(i => ({ ...i, kind: 'place', item: i })); wishItems().forEach((i, n) => { if (hasPos(i)) mark({ ...i, kind: 'place', item: i }, n + 1, '#5b6472', i.name || ''); });
+    const hotels = stays();
+    for (const b of hotels) mark({ ...b, kind: 'in', booking: b }, 0, b.color, b.name || '숙소', true);
+    // 다른 도시의 숙소까지 맞추면 지도가 너무 작아지므로, 모아둔 곳과 가까운 숙소만 화면에 함께 넣는다
+    fit.push(...hotels.filter(b => !fit.length || fit.some(p => distKm(p, b) < 30)));
+  }
   else if (S.tab === 'book') {
     for (const b of entries(S.trip.bookings)) {
       if (b.type === 'flight' || b.type === 'move') { for (const k of ['from', 'to']) if (hasPos(b[k])) { mark({ ...b[k], kind: k === 'from' ? 'dep' : 'arr', booking: b }, b.type === 'move' ? modeOf(b)[1] : PLANE, '#1d74ea', b[k].name || ''); if (b.type === 'move') fit.push(b[k]); } }
@@ -756,7 +774,7 @@ function drawMap() {
   const key = S.tab + fit.map(p => `${p.lat},${p.lng}`).sort().join('|');
   if (key === ui.fitKey) return;
   ui.fitKey = key;
-  if (fit.length) ui.map.fitBounds(fit.map(p => [p.lat, p.lng]), { padding: [36, 36], maxZoom: 15, animate: false });
+  if (fit.length) ui.map.fitBounds(fit.map(p => [p.lat, p.lng]), { paddingTopLeft: [36, 32], paddingBottomRight: [36, 58], maxZoom: 15, animate: false });
   else { const c = near(); if (c) ui.map.setView([c.lat, c.lng], 12, { animate: false }); }
 }
 
