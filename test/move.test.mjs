@@ -27,3 +27,10 @@ test('호텔 이름과 일본 주소 알아보기', async () => {
   assert.equal(hotelBrand('호텔앤룸스 사카에')[1], 'androoms'); assert.equal(hotelBrand('앤룸스')[1], 'androoms'); assert.equal(hotelBrand('나고야성'), undefined);
   assert.equal(blockNo('3-6-8, Marunouchi'), '3-6-8'); assert.equal(blockNo('丸の内３－６－８'), '3-6-8'); assert.equal(blockNo('나고야역'), ''); assert.equal(blockNo('052-959-3211'), '');
 });
+test('번역해서 찾은 결과 고르기', async () => {
+  const { localHits, localLang } = await import('../places.js');
+  const near = { lat: 35.17, lng: 136.9 }, p = (name, kind, lat = 35.8) => ({ name, kind, addr: '下呂市', lat, lng: 137.2 });
+  const got = localHits([p('新穂高ロープウェイ', 'bus_stop'), p('新穂高ロープウェイ', 'cable_car'), p('夜番', 'pub'), p('新穂高ロープウェイ', 'cable_car', 43)], '新穂高ロープウェイ', '신호타카 로프웨이', near);
+  assert.deepEqual(got.map(x => [x.name, x.kind, x.exact]), [['신호타카 로프웨이', 'cable_car', true], ["신호타카 로프웨이", "bus_stop", true]]);
+  assert.deepEqual([localLang(near), localLang(null), localLang({ lat: 37.5, lng: 127 }), localLang({ lat: 33.59, lng: 130.4 }), localLang({ lat: 16, lng: 108.2 })], ['ja', 'ja', '', 'ja', 'en']);
+});

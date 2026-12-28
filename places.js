@@ -91,8 +91,53 @@ async function japanAddress(q, near) {
   return (await Promise.all(full.map(t => gsi(t + no).catch(() => [])))).flat();
 }
 
+// 한글 이름을 현지어로 바꿔 한 번 더 찾는다 (MyMemory 무료 번역, 가입 없음)
+// 번역이 자주 틀리는 곳은 먼저 바로잡는다
+const FIX = [
+  [/오스\s*(상점가|시장)|오스칸논\s*상점가/, '大須商店街'], [/야바\s*톤/, '矢場とん'], [/산마치/, 'さんまち通り'], [/노히\s*버스/, 'Takayama Nohi Bus Centre'],
+  [/나바나\s*노?\s*사토/, 'なばなの里'], [/노리타케/, 'ノリタケの森'], [/오아시스\s*(21)?$/, 'オアシス21'], [/미라이\s*타워|나고야\s*(tv\s*)?타워/i, '名古屋テレビ塔'],
+  [/돈\s*키호테/, 'ドン・キホーテ'], [/호라이켄/, 'あつた蓬莱軒'],
+];
+// 여행지 나라에 맞는 번역 언어. 한국이면 번역하지 않는다
+export function localLang(near) {
+  if (!hasPos(near)) return 'ja';
+  const { lat, lng } = near;
+  if (lat > 33 && lat < 39 && lng > 124 && lng < 129.7) return '';
+  return lat > 24 && lat < 46 && lng > 129 && lng < 146 ? 'ja' : 'en';
+}
+const said = new Map();
+async function toLocal(q, lang) {
+  const fix = lang === 'ja' && FIX.find(f => f[0].test(q));
+  if (fix) return fix[1];
+  const key = lang + q;
+  if (!said.has(key)) {
+    const j = await getJson('https://api.mymemory.translated.net/get?' + new URLSearchParams({ q, langpair: 'ko|' + lang }));
+    if (+j.responseStatus !== 200) return '';
+    said.set(key, j.responseData?.translatedText || '');
+  }
+  return said.get(key);
+}
+const flat = t => t.normalize('NFKC').toLowerCase().replace(/[\s・,.]/g, '');
+const DULL = /bus_stop|platform|stop|residential|primary|secondary|tertiary|unclassified|guidepost|map|information|elevator|parking|bicycle/;
+export function localHits(found, text, q, near) {
+  const k = flat(text);
+  return found.filter(p => { const n = flat(p.name); return n.length > 1 && (n.includes(k) || (n.length > 2 && k.includes(n))) && (!hasPos(near) || distKm(p, near) < 250); })
+    .map(p => ({ ...p, same: flat(p.name) === k, dull: DULL.test(p.kind || '') }))
+    .map(p => ({ ...p, km: hasPos(near) ? distKm(p, near) : 0 }))
+    .sort((a, b) => (a.km > 150) - (b.km > 150) || a.dull - b.dull || b.same - a.same || a.km - b.km)
+    .map((p, i, all) => ({ ...p, name: p.same || (i === 0 && !all.some(x => x.same) && flat(p.name).startsWith(k)) ? q : p.name, addr: `${p.name}, ${p.addr}`, exact: (!p.dull || p.km > 30) && p.km < 150 && flat(p.name).includes(k) }));
+}
+async function translated(q, near) {
+  const lang = localLang(near);
+  if (!lang || !/[가-힣]/.test(q) || hotelBrand(q)) return [];
+  const text = (await toLocal(q, lang)).trim();
+  if (!text || /[가-힣]/.test(text)) return [];
+  const hits = localHits(await photon(text, near).catch(() => []), text, q, near);
+  return hits.length ? hits : localHits(await nominatim(text, near), text, q, near);
+}
+
 export async function searchPlaces(q, near) {
-  const got = await Promise.allSettled([japanAddress(q, near), hotel(q, near), wiki(q), nominatim(q, near), photon(q, near)]);
+  const got = await Promise.allSettled([japanAddress(q, near), hotel(q, near), wiki(q), translated(q, near), nominatim(q, near), photon(q, near)]);
   if (got.every(g => g.status === 'rejected')) throw new Error('search failed');
   const out = [];
   for (const g of got) for (const p of g.value || []) {
