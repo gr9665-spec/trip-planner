@@ -431,3 +431,4 @@ span.leg { color: var(--soft); }
 .people2 .get { font-weight: 700; color: var(--blue); }
 .people2 .give { font-weight: 700; color: var(--hot); }
 .costday .cmemo { display: block; white-space: pre-line; }
+.what .hours { color: var(--ink); margin-top: 2px; }

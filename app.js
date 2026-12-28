@@ -650,7 +650,7 @@ function photoField(o) {
 
 function badgesOf(item) {
   const list = placeBadges(item, days().includes(item.day) ? item.day : '');
-  return [list.length ? h('span', { class: 'badges' }, list.map(b => h('span', { class: 'badge b-' + b.kind }, b.text))) : null, TAGS[item.tag] && item.bookMemo ? h('small', {}, '예약 메모: ' + item.bookMemo) : null];
+  return [item.hours ? h('small', { class: 'hours' }, item.hours) : null, list.length ? h('span', { class: 'badges' }, list.map(b => h('span', { class: 'badge b-' + b.kind }, b.text))) : null, TAGS[item.tag] && item.bookMemo ? h('small', {}, '예약 메모: ' + item.bookMemo) : null];
 }
 function rowEl(r, n, color, drag, hotels) {
   const t = rowText(r), p = target(r);
@@ -953,7 +953,8 @@ function editPlace(item) {
   const day = h('select', {}, h('option', { value: '' }, '날짜 미정'), ds.map((d, i) => h('option', { value: d }, `${i + 1}일차 (${dayName(d)})`)));
   day.value = ds.includes(item.day) ? item.day : '';
   const time = h('input', { type: 'time', value: item.time || '' });
-  const memo = h('textarea', { rows: 3, maxLength: 1000, value: item.memo || '', placeholder: '먹을 메뉴, 영업시간, 준비물 등' });
+  const memo = h('textarea', { rows: 3, maxLength: 1000, value: item.memo || '', placeholder: '먹을 메뉴, 준비물 등' });
+  const hours = h('input', { maxLength: 200, value: item.hours || '', placeholder: '예: 11:00–20:00 (주문 마감 19:30)' });
   const photos = photoField(item);
   let closed = String(item.closed || ''), tag = TAGS[item.tag] ? item.tag : '';
   const clash = h('p', { class: 'clash', role: 'status' }), due = h('input', { type: 'date', value: item.due || '' }), bookMemo = h('input', { maxLength: 200, value: item.bookMemo || '', placeholder: '예: 전화만 가능' });
@@ -969,13 +970,13 @@ function editPlace(item) {
   day.addEventListener('change', drawTags);
   drawTags();
   openSheet(isNew ? '장소 추가' : '장소 수정', [picker.el, field('이름', name),
-    h('div', { class: 'two' }, field('날짜', day), field('시간 (선택)', time)), clash,
+    h('div', { class: 'two' }, field('날짜', day), field('시간 (선택)', time)), clash, field('운영시간 (선택)', hours),
     h('div', { class: 'field' }, h('span', { class: 'lb' }, '쉬는 요일'), offBox), h('div', { class: 'field' }, h('span', { class: 'lb' }, '예약'), tagBox), more, field('메모', memo), photos.el], '저장', () => {
     if (photos.ready?.() === false) return false;
     if (!name.value.trim()) { toast('장소 이름을 적어주세요.'); return false; }
     if (!isNew && !stillThere('items', item.id)) return;
     const id = item.id || newId(10);
-    const after = { name: name.value.trim(), day: day.value, time: time.value, memo: memo.value.trim(), closed, tag, due: tag ? due.value : '', bookMemo: tag ? bookMemo.value.trim() : '', ...picker.value };
+    const after = { name: name.value.trim(), day: day.value, time: time.value, memo: memo.value.trim(), hours: hours.value.trim(), closed, tag, due: tag ? due.value : '', bookMemo: tag ? bookMemo.value.trim() : '', ...picker.value };
     const patch = diff('items/' + id, item.id ? item : {}, after);
     if (isNew || `items/${id}/day` in patch) {
       const last = day.value ? composeDay(S.trip, day.value) : wishItems();
