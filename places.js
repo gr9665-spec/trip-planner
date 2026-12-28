@@ -34,16 +34,29 @@ async function photon(q, near) {
 
 // 한국어 위키백과: '다카야마역'처럼 한글로 적은 해외 역·명소에 강하다
 const bare = t => t.replace(/\s*\(.*\)$/, '').replace(/\s/g, '');
+const sameName = (title, q) => {
+  const t = bare(title), k = bare(q), first = q.trim().split(/\s+/)[0];
+  return t.includes(k) || (t.length > 2 && k.includes(t)) || (first.length > 3 && t.startsWith(first));
+};
 export function wikiHits(pages, q) {
   const k = bare(q);
   return Object.values(pages || {}).sort((a, b) => a.index - b.index)
-    .filter(p => p.coordinates?.[0] && (bare(p.title).includes(k) || (bare(p.title).length > 2 && k.includes(bare(p.title)))))
+    .filter(p => p.coordinates?.[0] && sameName(p.title, q))
     .map(p => ({ name: p.title, addr: p.description || '위키백과', lat: p.coordinates[0].lat, lng: p.coordinates[0].lon, exact: bare(p.title) === k }));
 }
 async function wiki(q) {
   if (!/[가-힣]/.test(q)) return [];
-  const p = new URLSearchParams({ action: 'query', format: 'json', origin: '*', generator: 'search', gsrsearch: q, gsrlimit: '6', prop: 'coordinates|description', colimit: 'max' });
-  return wikiHits((await getJson('https://ko.wikipedia.org/w/api.php?' + p)).query?.pages, q);
+  const p = new URLSearchParams({ action: 'query', format: 'json', origin: '*', generator: 'search', gsrsearch: q, gsrlimit: '6', prop: 'coordinates|description|langlinks', colimit: 'max', lllang: 'ja', lllimit: 'max' });
+  const pages = (await getJson('https://ko.wikipedia.org/w/api.php?' + p)).query?.pages || {};
+  // 한국어 글에 위치가 없으면(시라카와고 등) 같은 주제의 일본어 글에서 가져온다
+  const ja = x => x.langlinks?.[0]?.['*'];
+  const need = Object.values(pages).filter(x => !x.coordinates && ja(x) && sameName(x.title, q));
+  if (need.length) {
+    const t = new URLSearchParams({ action: 'query', format: 'json', origin: '*', titles: need.map(ja).join('|'), prop: 'coordinates', colimit: 'max' });
+    const got = Object.values((await getJson('https://ja.wikipedia.org/w/api.php?' + t).catch(() => ({}))).query?.pages || {});
+    for (const x of need) x.coordinates = got.find(y => y.title === ja(x))?.coordinates;
+  }
+  return wikiHits(pages, q);
 }
 
 // 한글로 부르는 일본 호텔 체인 → 지도에 적힌 이름
