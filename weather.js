@@ -52,13 +52,13 @@ export function dayCode(hours, raw) {
 const mid = ps => ({ lat: ps.reduce((n, p) => n + p.lat, 0) / ps.length, lng: ps.reduce((n, p) => n + p.lng, 0) / ps.length });
 // 그날 있을 곳: 그날의 장소·숙소 → 여행지 → 다른 장소 → 여행 이름에 든 도시 → 첫 항공편 도착지
 export function weatherSpot(trip, day) {
-  const rows = composeDay(trip, day).filter(r => hasPos(r) && r.kind !== 'dep' && r.kind !== 'arr');
+  const rows = composeDay(trip, day).filter(r => hasPos(r) && r.kind !== 'dep' && !(r.kind === 'arr' && r.booking.type === 'flight'));
   if (rows.length) { const near = rows.filter(r => distKm(r, rows[0]) < 60); return { ...mid(near), name: '' }; }
   const bookings = Object.values(trip.bookings || {}), meta = trip.meta || {};
   const stay = bookings.find(b => b.type === 'stay' && b.inDate <= day && day <= b.outDate && hasPos(b));
   if (stay) return { lat: stay.lat, lng: stay.lng, name: '' };
   if (hasPos(meta)) return { lat: meta.lat, lng: meta.lng, name: meta.city || '' };
-  const any = [...bookings.filter(b => b.type !== 'flight'), ...Object.values(trip.items || {})].find(hasPos);
+  const any = [...bookings.filter(b => b.type !== 'flight'), ...Object.values(trip.items || {}), ...bookings.filter(b => b.type === 'move').flatMap(b => [b.from, b.to])].find(hasPos);
   if (any) return { lat: any.lat, lng: any.lng, name: '' };
   const text = `${meta.city || ''} ${meta.title || ''}`, a = AIRPORTS.find(x => text.includes(x[1].split(' ')[0]));
   if (a) return { lat: a[2], lng: a[3], name: a[1].split(' ')[0], airport: true };

@@ -27,18 +27,66 @@ async function photon(q, near) {
     return {
       name: a.name || a.street || q, lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0],
       addr: [a.street, a.district, a.city, a.country].filter(Boolean).join(', '),
+      kind: a.osm_value, jp: a.countrycode === 'JP' ? `${a.state || ''}${a.city || ''}${a.district || ''}` : '',
     };
   });
 }
 
+// 한국어 위키백과: '다카야마역'처럼 한글로 적은 해외 역·명소에 강하다
+const bare = t => t.replace(/\s*\(.*\)$/, '').replace(/\s/g, '');
+export function wikiHits(pages, q) {
+  const k = bare(q);
+  return Object.values(pages || {}).sort((a, b) => a.index - b.index)
+    .filter(p => p.coordinates?.[0] && (bare(p.title).includes(k) || (bare(p.title).length > 2 && k.includes(bare(p.title)))))
+    .map(p => ({ name: p.title, addr: p.description || '위키백과', lat: p.coordinates[0].lat, lng: p.coordinates[0].lon, exact: bare(p.title) === k }));
+}
+async function wiki(q) {
+  if (!/[가-힣]/.test(q)) return [];
+  const p = new URLSearchParams({ action: 'query', format: 'json', origin: '*', generator: 'search', gsrsearch: q, gsrlimit: '6', prop: 'coordinates|description', colimit: 'max' });
+  return wikiHits((await getJson('https://ko.wikipedia.org/w/api.php?' + p)).query?.pages, q);
+}
+
+// 한글로 부르는 일본 호텔 체인 → 지도에 적힌 이름
+const HOTELS = [
+  [/앤\s*룸스|androoms|hotel\s*(and|&)\s*rooms/i, 'androoms', '호텔 앤 룸스'], [/토요코\s*인|도요코\s*인|toyoko/i, '東横イン', '토요코인'],
+  [/도미\s*인|dormy/i, 'ドーミーイン', '도미인'], [/아파\s*호텔|apa\s*hotel/i, 'アパホテル', '아파 호텔'],
+  [/루트\s*인|route\s*inn/i, 'ルートイン', '루트인 호텔'], [/컴포트\s*(호텔|인)|comfort\s*(hotel|inn)/i, 'コンフォートホテル', '컴포트 호텔'],
+  [/리치몬드\s*호텔|richmond\s*hotel/i, 'リッチモンドホテル', '리치몬드 호텔'], [/슈퍼\s*호텔|super\s*hotel/i, 'スーパーホテル', '슈퍼 호텔'],
+  [/다이와\s*로이넷|daiwa\s*roynet/i, 'ダイワロイネットホテル', '다이와 로이넷 호텔'], [/미쓰이\s*가든|미츠이\s*가든|mitsui\s*garden/i, '三井ガーデンホテル', '미쓰이 가든 호텔'],
+];
+export const hotelBrand = q => HOTELS.find(h => h[0].test(q));
+async function hotel(q, near) {
+  const b = hotelBrand(q);
+  if (!b) return [];
+  return (await photon(b[1], near)).filter(p => p.kind === 'hotel' && (!hasPos(near) || distKm(p, near) < 150))
+    .map(p => ({ ...p, name: b[2], addr: `${p.name}, ${p.addr}`, exact: true }));
+}
+
+// 일본 주소: '3-6-8, Marunouchi'처럼 영어로 적은 주소도 동네를 찾은 뒤 국토지리원 주소 검색으로 번지까지 맞춘다
+export const blockNo = q => q.normalize('NFKC').match(/(?:^|[^\d-])(\d{1,3}(?:-\d{1,3}){1,2})(?![\d-])/)?.[1] || '';
+async function gsi(q) {
+  return (await getJson('https://msearch.gsi.go.jp/address-search/AddressSearch?q=' + encodeURIComponent(q)))
+    .filter(f => /[番号]/.test(f.properties.title)).slice(0, 2)
+    .map(f => ({ name: f.properties.title, addr: '일본 주소', lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0], exact: true }));
+}
+async function japanAddress(q, near) {
+  const no = blockNo(q);
+  if (!no) return [];
+  if (/[市区町村]/.test(q)) return gsi(q.normalize('NFKC'));
+  const towns = (await photon(q, near)).filter(p => p.jp && /neighbourhood|quarter/.test(p.kind) && (!hasPos(near) || distKm(p, near) < 150));
+  const full = [...new Set(towns.map(p => p.jp + p.name.replace(/[一二三四五六七八九十]+丁目$/, '')))].slice(0, 2);
+  return (await Promise.all(full.map(t => gsi(t + no).catch(() => [])))).flat();
+}
+
 export async function searchPlaces(q, near) {
-  const got = await Promise.allSettled([nominatim(q, near), photon(q, near)]);
+  const got = await Promise.allSettled([japanAddress(q, near), hotel(q, near), wiki(q), nominatim(q, near), photon(q, near)]);
   if (got.every(g => g.status === 'rejected')) throw new Error('search failed');
   const out = [];
   for (const g of got) for (const p of g.value || []) {
     if (hasPos(p) && !out.some(o => distKm(o, p) < 0.06)) out.push(p);
   }
-  // 여행지 근처(150km 안) 결과를 먼저
-  if (hasPos(near)) out.sort((a, b) => (distKm(a, near) > 150) - (distKm(b, near) > 150));
-  return out.slice(0, 8);
+  // 이름이 똑같은 곳, 여행지 근처(150km 안) 결과를 먼저
+  const far = p => (p.exact ? 0 : hasPos(near) && distKm(p, near) > 150 ? 2 : 1);
+  out.sort((a, b) => far(a) - far(b));
+  return out.slice(0, 8).map(({ name, addr, lat, lng }) => ({ name, addr, lat, lng }));
 }

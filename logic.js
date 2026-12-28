@@ -28,6 +28,17 @@ export function fmtDist(km) {
 const list = obj => Object.entries(obj || {}).map(([id, v]) => ({ id, ...v }));
 export const ordKey = (day, kind) => `${day}_${kind}`;
 
+// 기차·버스 도착 날짜: 도착 시간이 출발보다 이르면 다음 날 (야간버스)
+export function moveArrival(b) {
+  if (!b.depDate) return '';
+  return b.depTime && b.arrTime && b.arrTime < b.depTime ? new Date(Date.parse(b.depDate + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10) : b.depDate;
+}
+export function duration(from, to) {
+  if (!/^\d\d:\d\d$/.test(from || '') || !/^\d\d:\d\d$/.test(to || '')) return '';
+  const m = t => +t.slice(0, 2) * 60 + +t.slice(3), n = (m(to) - m(from) + 1440) % 1440;
+  return [n >= 60 ? `${Math.floor(n / 60)}시간` : '', n % 60 ? `${n % 60}분` : ''].filter(Boolean).join(' ');
+}
+
 // 예약 하나가 특정 날짜에 어떤 줄로 나타나는지
 function bookingRows(b, day, firstDay, lastDay) {
   const rows = [];
@@ -38,6 +49,9 @@ function bookingRows(b, day, firstDay, lastDay) {
   if (b.type === 'flight') {
     if (b.depDate === day) add('dep', b.depTime, b.from, day === firstDay && day !== lastDay);
     if (b.arrDate === day) add('arr', b.arrTime, b.to, day !== lastDay || firstDay === lastDay);
+  } else if (b.type === 'move') {
+    if (b.depDate && b.depDate === day) add('dep', b.depTime, b.from, false);
+    if (b.depDate && moveArrival(b) === day) add('arr', b.arrTime, b.to, false);
   } else if (b.type === 'stay') {
     if (b.inDate === day) add('in', b.inTime, b, false);
     else if (b.inDate < day && day < b.outDate) add('base', '', b, true);
@@ -63,7 +77,10 @@ export function composeDay(trip, day) {
     }
   }
   rows.sort((a, b) => a.order - b.order || (a.key < b.key ? -1 : 1));
-  loose.sort((a, b) => a.time.localeCompare(b.time) || (a.key < b.key ? -1 : 1));
+  // 시간 없는 도착 줄은 맨 뒤로 보내 출발 줄이 먼저 자리를 잡게 한다
+  const late = r => (r.kind === 'arr' && !r.time ? 1 : 0);
+  const step = r => (r.kind === 'dep' ? 0 : r.kind === 'arr' ? 1 : 2);
+  loose.sort((a, b) => late(a) - late(b) || a.time.localeCompare(b.time) || (a.id === b.id ? step(a) - step(b) : a.key < b.key ? -1 : 1));
   // 뒤에서부터 넣어야 '맨 앞' 항목끼리 순서가 유지된다
   for (const r of loose) {
     let at;
@@ -73,7 +90,8 @@ export function composeDay(trip, day) {
         if (r.time && x.time ? x.time <= r.time : x.loose && x.atStart) at = i + 1;
       });
     } else {
-      at = r.time ? rows.findIndex(x => x.time && x.time > r.time) : -1;
+      const dep = r.kind === 'arr' && !r.time ? rows.findIndex(x => x.id === r.id && x.kind === 'dep') : -1;
+      at = dep >= 0 ? dep + 1 : r.time ? rows.findIndex(x => x.time && x.time > r.time) : -1;
       if (at < 0) at = rows.length;
     }
     const prev = rows[at - 1]?.order, next = rows[at]?.order;

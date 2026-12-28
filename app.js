@@ -7,7 +7,7 @@ import { sky, skyIcon, weatherFor, weatherSpot } from './weather.js';
 import { isPhoto, shrink } from './photos.js';
 import { findFlight, parseFlightNo, routeMismatch } from './flights.js';
 import {
-  composeDay, dateList, distKm, fmtDist, gmapDir, gmapPlace, gmapRoutes, hasPos, mainSegment,
+  composeDay, dateList, distKm, duration, fmtDist, moveArrival, gmapDir, gmapPlace, gmapRoutes, hasPos, mainSegment,
   moveRow, parsePasted, reorderPatch, segments, sortByDistance, sortByTime,
 } from './logic.js';
 
@@ -29,6 +29,15 @@ const ICONS = {
   lock: svg('<rect x="5" y="11" width="14" height="9" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),
   plane: PLANE, bed: BED, ticket: TICKET,
 };
+const MODES = {
+  train: ['기차', svg('<rect x="5" y="3" width="14" height="14" rx="3.5"/><path d="M5 11h14M8.5 21l1.5-4M15.5 21 14 17M9 14h.01M15 14h.01"/>')],
+  bus: ['버스', svg('<rect x="4" y="4" width="16" height="14" rx="3"/><path d="M4 12h16M7.5 18v2.5M16.5 18v2.5M8 15h.01M16 15h.01"/>')],
+  car: ['택시·렌터카', svg('<path d="M4 16v-3.5l2-5A2.5 2.5 0 0 1 8.3 6h7.4A2.5 2.5 0 0 1 18 7.5l2 5V16a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 16zM4.5 12h15M7 17.500V20M17 17.500V20"/>')],
+  ship: ['배', svg('<path d="M4 14h16l-2 5H6zM7 14V8h10v6M12 8V4M3 21.5c1.5 0 1.5-1 3-1s1.5 1 3 1 1.5-1 3-1 1.5 1 3 1 1.5-1 3-1 1.5 1 3 1"/>')],
+};
+const modeOf = b => MODES[b.mode] || MODES.train;
+const safeUrl = u => (/^https?:\/\/\S+$/i.test(u || '') ? u : '');
+const rowIcon = r => (r.booking?.type === 'move' ? modeOf(r.booking)[1] : ICON[r.kind]);
 const ICON = { dep: PLANE, arr: PLANE, in: BED, base: BED, out: BED, etc: TICKET };
 const ic = name => { const e = document.createElement('span'); e.className = 'ic'; e.innerHTML = ICONS[name] || ''; return e; };
 const icRaw = html => { const e = document.createElement('span'); e.className = 'ic'; e.innerHTML = html; return e; };
@@ -88,7 +97,7 @@ const wishItems = () => { const d = days(); return entries(S.trip.items).filter(
 function near() {
   const pts = entries(S.trip?.items).concat(entries(S.trip?.bookings).filter(b => b.type !== 'flight')).filter(hasPos);
   if (hasPos(S.trip?.meta)) return S.trip.meta;
-  return pts[0] || null;
+  return pts[0] || (S.trip?.meta ? weatherSpot(S.trip, S.trip.meta.start) : null);
 }
 
 /* ---------- 첫 화면 ---------- */
@@ -407,7 +416,7 @@ function rowText(r) {
   const b = r.booking;
   switch (r.kind) {
     case 'place': return { title: r.item.name, sub: r.item.memo };
-    case 'dep': return { title: `${b.from?.name || '출발지'} 출발`, sub: [b.name, `${b.to?.name || '도착지'}행`, b.memo].filter(Boolean).join(' · ') };
+    case 'dep': return { title: `${b.from?.name || '출발지'} 출발`, sub: [b.name, `${b.to?.name || '도착지'}행`, b.price, b.memo].filter(Boolean).join(' · ') };
     case 'arr': return { title: `${b.to?.name || '도착지'} 도착`, sub: [b.name, b.memo].filter(Boolean).join(' · ') };
     case 'in': return { title: b.name, sub: ['체크인', b.memo].filter(Boolean).join(' · ') };
     case 'out': return { title: b.name, sub: ['체크아웃', b.memo].filter(Boolean).join(' · ') };
@@ -523,12 +532,12 @@ function photoField(o) {
 function rowEl(r, n, color, drag) {
   const t = rowText(r), p = target(r);
   return h('li', { class: 'row' + (r.src === 'booking' ? ' booked' : ''), 'data-key': r.key, style: `--c:${color}` },
-    h('span', { class: 'num' }, r.src === 'booking' ? icRaw(ICON[r.kind]) : String(n)),
+    h('span', { class: 'num' }, r.src === 'booking' ? icRaw(rowIcon(r)) : String(n)),
     h('div', { class: 'place' },
       h('button', { class: 'what', onclick: () => (r.src === 'item' ? editPlace(r.item) : editBooking(r.booking)) },
         r.time ? h('time', {}, r.time) : null, h('b', {}, t.title || '이름 없음'), t.sub ? h('small', {}, t.sub) : null),
       hasPos(p) ? link(gmapDir(p), 'go', ic('go'), '길찾기')
-        : p.gurl || r.kind === 'place' ? link(gmapPlace(p, t.title), 'go', ic('pin'), '구글맵') : null,
+        : p.gurl || r.kind === 'place' || (r.booking?.type === 'move' && p.name) ? link(gmapPlace(p, r.kind === 'place' ? t.title : p.name || t.title), 'go', ic('pin'), '구글맵') : null,
       r.src === 'item' && S.tab === 'wish' && r.item.by ? h('span', { class: 'by' }, r.item.by) : null,
       drag ? h('button', { class: 'grip', 'aria-label': '끌어서 순서 바꾸기', title: '끌어서 순서 바꾸기' }, '⠿') : null,
       ['place', 'dep', 'in', 'etc'].includes(r.kind) ? photoStrip(r.src === 'item' ? r.item : r.booking) : null));
@@ -540,9 +549,10 @@ function listDay(day, idx) {
   let n = 0;
   rows.forEach((r, i) => {
     const li = rowEl(r, r.src === 'item' ? ++n : 0, color, true);
-    const next = rows[i + 1];
+    const next = rows[i + 1], fly = r.kind === 'dep' && next?.kind === 'arr';
+    if (fly && r.id === next.id && r.booking.type === 'move' && duration(r.time, next.time)) li.append(h('span', { class: 'leg' }, `${modeOf(r.booking)[0]} `, h('b', {}, duration(r.time, next.time))));
     if (next && hasPos(r) && hasPos(next)) {
-      const fly = r.kind === 'dep' && next.kind === 'arr', km = distKm(r, next);
+      const km = distKm(r, next);
       if (!fly && km > 0.03) li.append(link(gmapDir(next, r), 'leg', '직선 ', h('b', {}, fmtDist(km)), h('span', {}, '구간 길찾기')));
     }
     ul.append(li);
@@ -604,24 +614,27 @@ function listWish() {
       : h('div', { class: 'empty' }, h('b', {}, '가고 싶은 곳을 모아두세요'), h('p', {}, '날짜는 나중에 정해도 돼요. 장소를 눌러 날짜를 고르면 일정으로 옮겨져요.')));
 }
 
-const bookStart = b => (b.type === 'flight' ? b.depDate + (b.depTime || '') : b.type === 'stay' ? b.inDate + (b.inTime || '') : b.date + (b.time || '')) || '';
+const bookStart = b => (b.type === 'move' && !b.depDate ? '~' : b.type === 'flight' || b.type === 'move' ? b.depDate + (b.depTime || '') : b.type === 'stay' ? b.inDate + (b.inTime || '') : b.date + (b.time || '')) || '';
 function listBookings(ds) {
   const bs = entries(S.trip.bookings).sort((a, b) => bookStart(a).localeCompare(bookStart(b)));
   const when = (d, t) => (d ? dayName(d) : '날짜 미정') + (t ? ' ' + t : '');
   const card = b => {
-    const out = ![b.depDate, b.arrDate, b.inDate, b.outDate, b.date].some(d => ds.includes(d));
-    const body = b.type === 'flight'
+    const move = b.type === 'move', took = move && duration(b.depTime, b.arrTime);
+    const out = !(move && !b.depDate) && ![b.depDate, b.arrDate, b.inDate, b.outDate, b.date].some(d => ds.includes(d));
+    const body = move ? h('div', {}, h('div', { class: 'fly' }, h('div', {}, h('b', {}, b.from?.name || '출발지'), ' ', b.depTime || ''), h('i', {}), h('div', {}, h('b', {}, b.to?.name || '도착지'), ' ', b.arrTime || '')),
+      h('div', { class: 'tags' }, h('span', {}, b.depDate ? dayName(b.depDate) : '후보 · 날짜 미정'), took ? h('span', {}, took) : null, b.price ? h('span', { class: 'price' }, b.price) : null))
+      : b.type === 'flight'
       ? h('div', { class: 'fly' }, h('div', {}, h('b', {}, b.from?.name || '출발지'), when(b.depDate, b.depTime)), h('i', {}), h('div', {}, h('b', {}, b.to?.name || '도착지'), when(b.arrDate, b.arrTime)))
       : b.type === 'stay' ? h('p', {}, `체크인 ${when(b.inDate, b.inTime)}`, h('br'), `체크아웃 ${when(b.outDate, b.outTime)}`)
         : h('p', {}, when(b.date, b.time));
-    const to = b.type === 'flight' ? b.from : b;
+    const to = b.type === 'flight' || move ? b.from || {} : b;
     return h('article', { class: 'book' },
-      h('button', { class: 'what', onclick: () => editBooking(b) }, h('b', { class: 'bname' }, ic(b.type === 'flight' ? 'plane' : b.type === 'stay' ? 'bed' : 'ticket'), b.name || '항공편'), body,
+      h('button', { class: 'what', onclick: () => editBooking(b) }, h('b', { class: 'bname' }, move ? icRaw(modeOf(b)[1]) : ic(b.type === 'flight' ? 'plane' : b.type === 'stay' ? 'bed' : 'ticket'), b.name || (move ? modeOf(b)[0] : '항공편')), body,
         b.memo ? h('small', {}, b.memo) : null, out ? h('small', { class: 'warn' }, '여행 기간 밖의 예약이라 일정에는 보이지 않아요.') : null),
-      hasPos(to) ? link(gmapDir(to), 'go', b.type === 'flight' ? '공항 길찾기' : '길찾기') : null, photoStrip(b));
+      hasPos(to) ? link(gmapDir(to), 'go', b.type === 'flight' ? '공항 길찾기' : '길찾기') : move && to.name ? link(gmapPlace(to, to.name), 'go', '구글맵') : null, move && safeUrl(b.url) ? link(b.url, 'buy', '예매 페이지 열기') : null, photoStrip(b));
   };
   ui.list.replaceChildren(
-    h('div', { class: 'tools' }, ...[['flight', '+ 항공'], ['stay', '+ 숙소'], ['etc', '+ 식당·티켓']].map(([type, t]) => h('button', { class: 'btn', onclick: () => editBooking({ type }) }, t))),
+    h('div', { class: 'tools' }, ...[['flight', '+ 항공'], ['move', '+ 교통'], ['stay', '+ 숙소'], ['etc', '+ 식당·티켓']].map(([type, t]) => h('button', { class: 'btn', onclick: () => editBooking({ type }) }, t))),
     ...(bs.length ? bs.map(card) : [h('div', { class: 'empty' }, h('b', {}, '예약한 내용을 넣어두세요'), h('p', {}, '항공권과 숙소를 넣으면 해당 날짜 일정과 지도에 자동으로 나타나요.'))]));
 }
 
@@ -642,19 +655,19 @@ function drawMap() {
     const rows = composeDay(S.trip, d), color = colorOf(i);
     let n = 0;
     for (const r of rows) {
-      const label = r.src === 'item' ? ++n : ICON[r.kind];
+      const label = r.src === 'item' ? ++n : rowIcon(r);
       if (hasPos(r)) mark(r, label, color, rowText(r).title || '');
     }
     for (const s of segments(rows)) if (s.length > 1) L.polyline(s.map(r => [r.lat, r.lng]), { color, weight: 4, opacity: 0.75, dashArray: '2 8' }).addTo(layer);
     // 공항은 멀리 있어 시내가 작게 보이므로, 다른 장소가 있으면 화면 맞춤에서 뺀다
-    const seg = mainSegment(rows), town = seg.filter(r => r.kind !== 'dep' && r.kind !== 'arr');
+    const seg = mainSegment(rows), town = seg.filter(r => r.booking?.type !== 'flight');
     fit.push(...(town.length ? town : seg));
   };
   if (S.tab === 'all') ds.forEach(day);
   else if (S.tab === 'wish') { fit = wishItems().filter(hasPos).map(i => ({ ...i, kind: 'place', item: i })); wishItems().forEach((i, n) => { if (hasPos(i)) mark({ ...i, kind: 'place', item: i }, n + 1, '#5b6472', i.name || ''); }); }
   else if (S.tab === 'book') {
     for (const b of entries(S.trip.bookings)) {
-      if (b.type === 'flight') { for (const k of ['from', 'to']) if (hasPos(b[k])) mark({ ...b[k], kind: k === 'from' ? 'dep' : 'arr', booking: b }, PLANE, '#1d74ea', b[k].name || ''); }
+      if (b.type === 'flight' || b.type === 'move') { for (const k of ['from', 'to']) if (hasPos(b[k])) { mark({ ...b[k], kind: k === 'from' ? 'dep' : 'arr', booking: b }, b.type === 'move' ? modeOf(b)[1] : PLANE, '#1d74ea', b[k].name || ''); if (b.type === 'move') fit.push(b[k]); } }
       else if (hasPos(b)) { mark({ ...b, kind: b.type === 'stay' ? 'in' : 'etc', booking: b }, b.type === 'stay' ? BED : TICKET, '#1d74ea', b.name || ''); fit.push(b); }
     }
   } else day(S.tab, ds.indexOf(S.tab));
@@ -702,7 +715,7 @@ function field(label, el) {
 // 장소 고르기: 검색 / 지도 누르기 / 구글맵 주소·좌표 붙여넣기
 function placePicker(init, onName) {
   const v = { addr: init.addr, lat: init.lat, lng: init.lng, gurl: init.gurl };
-  const input = h('input', { type: 'search', enterKeyHint: 'search', placeholder: '장소 이름 또는 구글맵 주소', 'aria-label': '장소 검색' });
+  const input = h('input', { type: 'search', enterKeyHint: 'search', placeholder: '이름, 주소, 구글맵 링크', 'aria-label': '장소 검색' });
   const state = h('p', { class: 'hint' }), results = h('ul', { class: 'found' }), mapEl = h('div', { class: 'minimap' });
   let map, pin;
   const show = zoom => {
@@ -713,7 +726,7 @@ function placePicker(init, onName) {
   };
   const pick = (p, msg) => {
     Object.assign(v, { addr: p.addr || '', lat: p.lat, lng: p.lng, gurl: p.gurl });
-    if (p.name) onName(p.name);
+    if (p.name && p.addr !== '일본 주소') onName(p.name);
     results.replaceChildren();
     state.textContent = msg;
     show(true);
@@ -733,7 +746,7 @@ function placePicker(init, onName) {
     state.textContent = '찾는 중이에요…';
     try {
       const got = await searchPlaces(q, near());
-      state.textContent = got.length ? '맞는 곳을 골라주세요.' : '찾지 못했어요. 영어나 현지어로 검색하거나, 아래 지도를 눌러 위치를 찍어주세요.';
+      state.textContent = got.length ? '맞는 곳을 골라주세요.' : '찾지 못했어요. 주소(예: 3-6-8, Marunouchi)나 영어 이름으로 검색하거나, 아래 지도를 눌러 위치를 찍어주세요.';
       results.replaceChildren(...got.map(p => h('li', {}, h('button', { type: 'button', onclick: () => pick(p, '선택했어요: ' + p.name) }, h('b', {}, p.name), h('small', {}, p.addr)))));
       if (!got.length) onName(q);
     } catch { state.textContent = '검색이 잠시 안 돼요. 아래 지도를 눌러 위치를 찍어주세요.'; }
@@ -829,11 +842,38 @@ function airportInput(cur) {
   return { el, read, set: a => { known = a; el.value = label(a); } };
 }
 
+// 지도 없이 이름으로 찾는 작은 장소 칸 (역, 터미널)
+function stopInput(cur, placeholder) {
+  let known = cur && { ...cur };
+  const el = h('input', { maxLength: 80, placeholder, value: cur?.name || '', enterKeyHint: 'search' }), msg = h('p', { class: 'hint', role: 'status' }), found = h('ul', { class: 'found' });
+  const say = () => { msg.textContent = !el.value.trim() ? '' : hasPos(known) && known.name === el.value.trim() ? '지도에 표시돼요.' : '찾기를 누르면 지도와 길찾기에 연결돼요.'; };
+  const find = async () => {
+    const q = el.value.trim();
+    if (!q) return;
+    const g = parsePasted(q);
+    if (g && hasPos(g)) { el.value = g.name || '지도에서 고른 곳'; known = { name: el.value, lat: g.lat, lng: g.lng }; return say(); }
+    if (g) { msg.textContent = '짧은 구글맵 링크에는 위치가 없어요. 이름을 적어주세요.'; return; }
+    found.replaceChildren(); msg.textContent = '찾는 중이에요…';
+    try {
+      const got = (await searchPlaces(q, near())).slice(0, 5);
+      msg.textContent = got.length ? '맞는 곳을 골라주세요.' : '찾지 못했어요. 이름만 저장할게요.';
+      found.replaceChildren(...got.map(p => h('li', {}, h('button', { type: 'button', onclick: () => { known = { name: q, lat: p.lat, lng: p.lng }; el.value = q; found.replaceChildren(); say(); } }, h('b', {}, p.name), h('small', {}, p.addr)))));
+    } catch { msg.textContent = '검색이 잠시 안 돼요. 이름만 저장할게요.'; }
+  };
+  el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (!e.isComposing) find(); } });
+  el.addEventListener('input', say);
+  say();
+  return {
+    el: h('div', { class: 'stop' }, h('div', { class: 'searchbar' }, el, h('button', { type: 'button', class: 'btn', onclick: find }, '찾기')), msg, found),
+    read: () => { const name = el.value.trim(); return !name ? null : hasPos(known) && known.name === name ? known : { name }; },
+  };
+}
+
 function editBooking(b) {
   const isNew = !b.id, m = S.trip.meta;
   let type = b.type || 'etc', read;
   const box = h('div', {});
-  const memo = h('textarea', { rows: 2, maxLength: 1000, value: b.memo || '', placeholder: '터미널, 좌석, 연락처 등' });
+  const memo = h('textarea', { rows: 2, maxLength: 1000, value: b.memo || '', placeholder: '좌석, 타는 곳, 찾아본 정보 등' });
   const photos = photoField(b);
   const date = v => h('input', { type: 'date', value: v || '', required: true });
   const time = v => h('input', { type: 'time', value: v || '' });
@@ -887,6 +927,24 @@ function editBooking(b) {
         if (Date.parse(dd.value) - Date.parse(ad.value) > 86400000) { toast('도착 날짜를 확인해 주세요.'); return null; }
         return { name: name.value.trim(), from: from.read(), to: to.read(), depDate: dd.value, depTime: dt.value, arrDate: ad.value, arrTime: at.value };
       };
+    } else if (type === 'move') {
+      let mode = MODES[b.mode] ? b.mode : 'train';
+      const modes = h('div', { class: 'modes' }), drawModes = () => modes.replaceChildren(...Object.entries(MODES).map(([k, [t, i]]) => h('button', { type: 'button', class: mode === k ? 'on' : '', 'aria-pressed': String(mode === k), onclick: () => { mode = k; drawModes(); } }, icRaw(i), t)));
+      drawModes();
+      const name = h('input', { maxLength: 120, value: b.name || '', placeholder: '예: 특급 히다, 노히버스' });
+      const from = stopInput(b.from, '예: 나고야역'), to = stopInput(b.to, '예: 다카야마역');
+      const dd = h('input', { type: 'date', value: b.depDate || b.date || '' }), dt = time(b.depTime), at = time(b.arrTime), took = h('p', { class: 'hint' });
+      const price = h('input', { maxLength: 40, value: b.price || '', placeholder: '예: 편도 5,940엔' }), url = h('input', { type: 'url', maxLength: 500, value: b.url || '', placeholder: 'https://' });
+      const calc = () => { const d = duration(dt.value, at.value); took.textContent = d ? `${d} 걸려요.${at.value < dt.value ? ' 다음 날 도착이에요.' : ''}` : ''; };
+      dt.addEventListener('input', calc); at.addEventListener('input', calc); calc();
+      box.replaceChildren(modes, field('이름', name), field('출발', from.el), field('도착', to.el), field('날짜', dd),
+        h('p', { class: 'hint' }, '아직 고르는 중이면 날짜를 비워두세요. 예약 탭에 후보로 모아 비교할 수 있어요.'),
+        h('div', { class: 'two' }, field('출발 시간', dt), field('도착 시간', at)), took, field('요금 (선택)', price), field('예매 페이지 주소 (선택)', url));
+      read = () => {
+        if (!from.read() || !to.read()) { toast('출발지와 도착지를 적어주세요.'); return null; }
+        if (url.value.trim() && !safeUrl(url.value.trim())) { toast('예매 주소는 https:// 로 시작해야 해요.'); return null; }
+        return { mode, name: name.value.trim(), from: from.read(), to: to.read(), depDate: dd.value, depTime: dt.value, arrDate: moveArrival({ depDate: dd.value, depTime: dt.value, arrTime: at.value }), arrTime: at.value, price: price.value.trim(), url: url.value.trim() };
+      };
     } else {
       const stay = type === 'stay';
       const name = h('input', { required: true, maxLength: 120, value: b.name || '', placeholder: stay ? '예: 호텔 이름' : '예: 유니버설 스튜디오 입장권' });
@@ -908,7 +966,7 @@ function editBooking(b) {
     }
   };
   const seg = h('div', { class: 'seg' });
-  const drawSeg = () => seg.replaceChildren(...[['flight', '항공'], ['stay', '숙소'], ['etc', '식당·티켓']].map(([k, t]) => h('button', {
+  const drawSeg = () => seg.replaceChildren(...[['flight', '항공'], ['move', '교통'], ['stay', '숙소'], ['etc', '식당·티켓']].map(([k, t]) => h('button', {
     type: 'button', 'aria-pressed': String(type === k), class: type === k ? 'on' : '', onclick: () => { type = k; drawSeg(); draw(); },
   }, t)));
   drawSeg(); draw();
@@ -923,7 +981,7 @@ function editBooking(b) {
     // 날짜나 시간이 바뀌면 손으로 옮긴 자리를 풀고 새 시간에 맞춰 다시 놓는다
     if (!isNew && b.ord && Object.keys(patch).some(k => /(Date|Time|date|time)$/.test(k))) patch[`bookings/${id}/ord`] = null;
     if (Object.keys(patch).length) save(patch);
-    if (isNew) toast('예약을 일정에 넣었어요.');
+    if (isNew) toast(type === 'move' && !got.depDate ? '예약 탭에 후보로 넣었어요.' : '예약을 일정에 넣었어요.');
     photos.commit('bookings', id);
   }, isNew ? null : () => remove('bookings', b));
 }
