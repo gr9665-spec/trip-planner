@@ -9,7 +9,7 @@ import { makeExtras } from './extras.js';
 import { findFlight, parseFlightNo, routeMismatch } from './flights.js';
 import {
   composeDay, dateList, distKm, duration, fmtDist, moveArrival, gmapDir, gmapPlace, gmapRoutes, hasPos, mainSegment,
-  moveRow, parsePasted, reorderPatch, segments, sortByDistance, sortByTime,
+  moveRow, parsePasted, reorderPatch, segments, sortByDistance, sortByTime, realName, tidyNames,
 } from './logic.js';
 
 const L = window.L;
@@ -161,7 +161,16 @@ function tripNames() {
   const t = S.trip || {}, by = k => entries(t[k]).map(x => x.by);
   return [...new Set([...entries(t.mates).map(m => m.name), ...Object.values(t.online || {}), ...by('items'), ...by('diary'), ...by('costs')].filter(Boolean).map(String))];
 }
+function setMe(name) {
+  S.me = name;
+  ls.set('me', name);
+  if (S.id) ls.set('me@' + S.id, name);
+  navigator.storage?.persist?.().catch(() => {}); // 브라우저가 저장한 이름을 함부로 지우지 않게 부탁한다
+}
+// 함께 가는 사람이 정해져 있으면 그중에서 고르기만 하고, 아니면 직접 적는다
 function askName(then) {
+  const people = entries(S.trip?.mates).filter(m => m.name).sort((a, b) => (a.at || 0) - (b.at || 0));
+  if (people.length) return pickName(people, then);
   const known = tripNames().filter(n => n !== S.me).slice(0, 12);
   const input = h('input', { id: 'f-me', maxLength: 12, required: true, placeholder: '예: 민지', value: S.me || '' });
   openSheet('이름을 알려주세요', [
@@ -169,9 +178,26 @@ function askName(then) {
     known.length ? h('p', { class: 'hint' }, '다른 기기에서 이미 이름을 정했다면 아래에서 골라주세요.') : null,
     known.length ? h('div', { class: 'chips names' }, known.map(n => h('button', { type: 'button', onclick: () => { input.value = n; } }, n))) : null,
     h('label', { for: 'f-me' }, '이름'), input], '시작하기', () => {
-    S.me = input.value.trim();
-    if (!S.me) return false;
-    ls.set('me', S.me);
+    if (!input.value.trim()) return false;
+    setMe(input.value.trim());
+    then();
+  });
+}
+function pickName(people, then) {
+  const left = people.filter(m => !m.in && m.name !== S.me), rest = people.filter(m => !left.includes(m));
+  let name = '';
+  const chip = m => h('button', { type: 'button', 'aria-pressed': 'false', onclick: e => {
+    name = m.name;
+    for (const b of sheet.querySelectorAll('.names button')) { const on = b === e.currentTarget; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
+  } }, m.name);
+  const old = h('div', { class: 'chips names' }, rest.map(chip));
+  old.hidden = left.length > 0;
+  openSheet('누구세요?', [h('p', { class: 'hint' }, '이름을 한 번만 고르면 이 기기가 기억해요.'),
+    left.length ? h('div', { class: 'chips names big' }, left.map(chip)) : null,
+    left.length && rest.length ? h('button', { type: 'button', class: 'textbtn', onclick: e => { old.hidden = false; e.currentTarget.remove(); } }, '다른 기기에서 이미 들어왔어요') : null,
+    old], '시작하기', () => {
+    if (!name) { toast('이름을 골라주세요.'); return false; }
+    setMe(name);
     then();
   });
 }
@@ -191,14 +217,30 @@ function openTrip(id) {
         h('p', { class: 'lead' }, '링크가 잘렸을 수 있어요. 친구에게 링크를 다시 받아주세요.'), h('a', { href: '#', class: 'btn main' }, '처음으로')));
       return;
     }
-    S.trip = trip;
-    if (!cached && !S.loaded) { S.loaded = true; S.me = ls.get('me'); if (S.me) join(); else setTimeout(() => S.id === id && askName(join)); }
+    S.trip = tidyNames(trip);
+    if (!cached) {
+      if (!S.loaded) S.me = ls.get('me@' + id) || ls.get('me');
+      // 친구가 내 이름을 고치거나 합쳤으면 이 기기도 다시 묻지 않고 새 이름을 쓴다
+      const now = realName(trip.mates, S.me), changed = now !== S.me;
+      if (changed) setMe(now);
+      if (!S.loaded) {
+        S.loaded = true;
+        const people = entries(trip.mates).filter(m => m.name);
+        if (S.me && (!people.length || people.some(m => m.name === S.me))) join(); else setTimeout(() => S.id === id && askName(join));
+      } else if (changed) join();
+    }
     const m = trip.meta;
     ls.set('recent', [{ id, title: m.title, start: m.start, end: m.end }, ...ls.get('recent', []).filter(r => r.id !== id)].slice(0, 12));
     if (!S.tab) { const t = localDay(); S.tab = days().includes(t) ? t : days()[0]; }
     renderTrip();
   };
-  const join = () => { stopPresence(); stopPresence = store.presence(id, uid, S.me); };
+  const join = () => {
+    stopPresence(); stopPresence = store.presence(id, uid, S.me);
+    ls.set('me@' + id, S.me);
+    const mine = entries(S.trip.mates).find(m => m.name === S.me);
+    if (mine && !mine.in) setTimeout(() => S.id === id && save({ [`mates/${mine.id}/in`]: true })); // 이미 들어온 이름은 다음 친구에게 먼저 보여주지 않는다
+  };
+  S.join = join;
   const old = readCache(id);
   if (old) got(old, true);
   stopTrip = store.subscribe(id, t => got(t, false), e => (S.id !== id ? null : /permission/i.test(e?.code || e?.message || '') ? askPassword(id) : toast('일정을 불러오지 못했어요.'))) || (() => {});
@@ -1041,7 +1083,8 @@ function editTrip() {
   openSheet('여행 정보', [field('여행 이름', title), h('div', { class: 'two' }, field('가는 날', start), field('오는 날', end)),
     h('p', { class: 'hint' }, "기간을 줄여도 장소는 지워지지 않고 '가고 싶은 곳'으로 옮겨져요."),
     h('div', { class: 'opts' }, h('button', { type: 'button', class: 'btn', onclick: () => { sheet.close(); editLock(); } }, ic('lock'), m.locked ? '비밀번호 바꾸기·풀기' : '비밀번호로 잠그기'),
-    h('button', { type: 'button', class: 'btn', onclick: () => { sheet.close(); askName(() => { stopPresence(); stopPresence = store.presence(S.id, uid, S.me); }); } }, `내 이름 바꾸기 (${S.me || '없음'})`)),
+    h('button', { type: 'button', class: 'btn', onclick: () => { sheet.close(); askName(() => S.join()); } }, `내 이름 바꾸기 (${S.me || '없음'})`),
+    h('button', { type: 'button', class: 'btn', onclick: () => { sheet.close(); extras.editMates(); } }, '함께 가는 사람')),
     h('p', { class: 'hint code' }, '여행 코드 ', h('b', {}, S.id.slice(-4)), ' · 친구 화면의 코드와 다르면 서로 다른 여행을 보고 있는 거예요. 친구 초대로 링크를 다시 보내주세요.')], '저장', () => {
     if (end.value < start.value) { toast('돌아오는 날이 출발일보다 빨라요.'); return false; }
     const p = diff('meta', m, { title: title.value.trim() || m.title, start: start.value, end: end.value });

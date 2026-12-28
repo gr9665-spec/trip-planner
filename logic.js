@@ -274,3 +274,19 @@ export function parsePasted(text) {
   if (n && !/^-?[\d.]+,/.test(n)) out.name = n;
   return out;
 }
+
+// 고치거나 합치기 전 이름(was)을 지금 이름으로 바꾼다
+export function realName(mates, name) {
+  const all = Object.values(mates || {}).filter(m => m?.name);
+  return !name || all.some(m => m.name === name) ? name : all.find(m => Object.values(m.was || {}).includes(name))?.name || name;
+}
+export function tidyNames(trip) {
+  const real = n => realName(trip.mates, n);
+  if (!Object.values(trip.mates || {}).some(m => m?.was)) return trip;
+  for (const kind of ['items', 'diary', 'costs']) for (const x of Object.values(trip[kind] || {})) {
+    if (x?.by) x.by = real(x.by);
+    for (const id of Object.keys(x?.hearts || {})) x.hearts[id] = real(x.hearts[id]);
+  }
+  for (const id of Object.keys(trip.online || {})) trip.online[id] = real(trip.online[id]);
+  return trip;
+}

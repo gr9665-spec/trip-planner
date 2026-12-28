@@ -84,12 +84,16 @@ export function makeExtras(t) {
       guess.replaceChildren(...more.map(n => h('button', { type: 'button', onclick: () => add(n) }, '+ ' + n)));
     };
     if (!list.length && S.me) add(S.me); else draw();
-    openSheet('함께 가는 사람', [h('p', { class: 'hint' }, '정산에 들어갈 사람을 모두 넣어주세요. 사이트에 안 들어온 친구도 넣을 수 있어요.'), box, guess], '저장', () => {
+    openSheet('함께 가는 사람', [h('p', { class: 'hint' }, '같이 가는 사람을 모두 넣어주세요. 처음 들어오는 친구는 이 중에서 자기 이름을 고르고, 정산도 이 이름으로 해요. 이름을 고치면 그 친구가 남긴 것도 같이 바뀌어요.'), box, guess], '저장', () => {
       const names = list.map(m => m.name.trim()).filter(Boolean);
       if (!names.length) { toast('한 명 이상 넣어주세요.'); return false; }
       if (new Set(names).size !== names.length) { toast('같은 이름이 있어요. 다르게 적어주세요.'); return false; }
       const patch = {};
-      for (const m of list) if (m.name.trim()) { if (m.fresh) patch[`mates/${m.id}`] = { name: m.name.trim(), at: m.at }; else if (before[m.id].name !== m.name.trim()) patch[`mates/${m.id}/name`] = m.name.trim(); }
+      for (const m of list) if (m.name.trim()) { 
+        const name = m.name.trim(), b = before[m.id];
+        if (m.fresh) patch[`mates/${m.id}`] = { name, at: m.at, ...(seen.includes(name) && { in: true }) };
+        else if (b.name !== name) { patch[`mates/${m.id}/name`] = name; patch[`mates/${m.id}/was`] = [...new Set([...Object.values(b.was || {}), b.name])].filter(x => x !== name); }
+      }
       for (const id of Object.keys(before)) if (!list.some(m => m.id === id && m.name.trim())) { if (used(id)) { toast('지출에 들어간 사람은 뺄 수 없어요.'); return false; } patch[`mates/${id}`] = null; }
       if (Object.keys(patch).length) save(patch);
       if (then) setTimeout(then, 60);
@@ -236,5 +240,5 @@ export function makeExtras(t) {
     return h('div', { class: 'diary' }, head, ds.map((d, i) => page(d, i, all.filter(n => n.day === d))), old.length ? h('section', { class: 'page' }, h('div', { class: 'pagehead' }, h('b', { class: 'pen' }, '그리고')), old.map(note)) : null);
   }
 
-  return { ledger, diary, editCost, editNote };
+  return { ledger, diary, editCost, editNote, editMates };
 }

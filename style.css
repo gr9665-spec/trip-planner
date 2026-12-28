@@ -370,3 +370,5 @@ span.leg { color: var(--soft); }
 .chips + .hint { margin-top: 8px; }
 .nopin { display: block; margin-top: 3px; font-size: 12px; font-weight: 700; color: #b3541e; }
 .names { margin: 10px 0 14px; }
+.names.big button { flex: 1 1 40%; min-height: 62px; border-radius: 18px; font-size: 18px; color: var(--ink); }
+.names.big .on { color: #fff; }
