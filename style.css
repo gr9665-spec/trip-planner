@@ -127,7 +127,7 @@ header { display: flex; align-items: center; gap: 6px; padding: max(10px, env(sa
 .daybox { margin-bottom: 26px; }
 .dayhead { width: 100%; min-height: 48px; display: flex; gap: 8px; align-items: center; color: var(--soft); font-size: 14px; margin-bottom: 4px; }
 .dayhead b { color: var(--c); font-size: 20px; letter-spacing: -.04em; }
-.dayhead span { margin-left: auto; }
+.dayhead em { margin-left: auto; font-style: normal; }
 .book { border: 1px solid var(--line); border-radius: 20px; padding: 8px 8px 8px 18px; margin-bottom: 12px; display: flex; align-items: center; box-shadow: 0 2px 10px #23262b0d; }
 .bname { display: flex !important; align-items: center; gap: 8px; }
 .bname .ic { color: var(--blue); }
@@ -222,3 +222,36 @@ dialog form { display: flex; flex-direction: column; max-height: 92dvh; }
 .viewer .x { top: 14px; right: 14px; }
 .viewer .prev { left: 10px; top: calc(50% - 24px); }
 .viewer .next { right: 10px; top: calc(50% - 24px); }
+.sky { display: inline-flex; align-items: center; margin-left: 5px; font-weight: 700; }
+.sky .ic, .sky .ic svg { width: 15px; height: 15px; display: block; }
+.sky .ic { margin-right: 2px; }
+.tab.on .sky .ic { background: #fff; border-radius: 50%; padding: 1px; }
+.tab.on .sky .ic svg { width: 13px; height: 13px; }
+.skychip { display: inline-flex; align-items: center; gap: 4px; min-height: 40px; padding: 0 11px 0 8px; border-radius: 20px; background: #eef5ff; font-size: 14px; white-space: nowrap; }
+.skychip .ic, .skychip svg { width: 24px; height: 24px; display: block; }
+.skychip span:last-child { color: var(--soft); }
+.skychip i { font-style: normal; font-size: 12px; color: var(--soft); padding-left: 4px; }
+.wxdays, .wxhours { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+.wxdays button { flex: none; min-width: 62px; padding: 9px 8px; border-radius: 16px; background: var(--fill); display: grid; justify-items: center; gap: 3px; }
+.wxdays button.on { background: #e3eeff; box-shadow: inset 0 0 0 2px var(--blue); }
+.wxdays small, .wxhours small { font-size: 12px; color: var(--soft); white-space: nowrap; }
+.wxdays i { font-style: normal; font-size: 12px; height: 26px; line-height: 26px; color: var(--soft); }
+.wxdays .ic, .wxdays svg, .wxhours .ic, .wxhours svg { width: 26px; height: 26px; display: block; }
+.wxdays b { font-size: 14px; min-height: 18px; }
+.wxdays span:last-child { font-size: 12px; color: var(--soft); min-height: 15px; }
+.wxnow { display: flex; align-items: center; gap: 14px; margin: 20px 0 16px; }
+.wxnow .ic, .wxnow .ic svg { width: 68px; height: 68px; display: block; }
+.wxnow b { display: block; font-size: 30px; letter-spacing: -.04em; line-height: 1.2; }
+.wxnow span:last-child { color: var(--soft); font-size: 14px; }
+.wxfacts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 18px; }
+.wxfacts div { background: var(--fill); border-radius: 16px; padding: 11px 14px; }
+.wxfacts small { display: block; font-size: 12px; color: var(--soft); }
+.wxfacts b { font-size: 16px; }
+.wxhours div { flex: none; width: 48px; display: grid; justify-items: center; gap: 4px; }
+.wxhours b { font-size: 14px; }
+.wxhours span:last-child { font-size: 12px; font-weight: 700; color: var(--blue); min-height: 16px; }
+.wx .hint { margin: 14px 0 0; }
+.wx .src a { color: inherit; }
+.wx .dawn { margin: -6px 0 16px; color: var(--blue); font-weight: 700; }
+.dayhead2 { flex-wrap: wrap; }
+.dayhead2 h2, .dayhead2 > span, .sorts button { white-space: nowrap; }

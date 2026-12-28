@@ -3,6 +3,7 @@ import { dropCache, openStore, readCache } from './store.js';
 import { searchPlaces } from './places.js';
 import { AIRPORTS } from './airports.js';
 import { inJapan, koreanTile } from './romaji.js';
+import { sky, skyIcon, weatherFor, weatherSpot } from './weather.js';
 import { isPhoto, shrink } from './photos.js';
 import { findFlight, parseFlightNo, routeMismatch } from './flights.js';
 import {
@@ -305,6 +306,66 @@ function makeMap(el) {
   return m;
 }
 
+/* ---------- 날씨 ---------- */
+// 날짜별로 받아둔 날씨. 아직 없으면 받아온 뒤 화면을 다시 그린다.
+const skies = new Map();
+// 여행지를 공항으로만 알 때는 바다 위 공항 대신 시내 날씨를 본다. 찾은 위치는 기기에 기억한다.
+async function inTown(spot) {
+  if (!spot.airport || !spot.name) return spot;
+  const known = ls.get('towns', {});
+  if (!known[spot.name]) {
+    const p = (await searchPlaces(spot.name).catch(() => [])).find(x => distKm(x, spot) < 100);
+    if (!p) return spot;
+    known[spot.name] = [p.lat, p.lng];
+    ls.set('towns', { ...ls.get('towns', {}), ...known });
+  }
+  const [lat, lng] = known[spot.name];
+  return { lat, lng, name: spot.name };
+}
+let skyTimer;
+const towns = new Map();
+const town = spot => { const k = spot.name + spot.lat; if (!towns.has(k)) towns.set(k, inTown(spot)); return towns.get(k); };
+function weather(day) {
+  const spot = weatherSpot(S.trip, day);
+  if (!spot) return null;
+  const key = `${day}|${spot.lat.toFixed(1)}|${spot.lng.toFixed(1)}`, old = skies.get(key);
+  if (!old || Date.now() - old.at > 3600e3) {
+    skies.set(key, { at: Date.now(), w: old?.w || null, spot });
+    town(spot).then(at => weatherFor(at, day, localDay())).then(w => {
+      if (!w) return;
+      skies.set(key, { at: Date.now(), w, spot });
+      clearTimeout(skyTimer);
+      skyTimer = setTimeout(() => { if (ui && S.trip && !ui.dragging) renderTrip(); }, 120);
+    }).catch(e => { console.warn(e); skies.set(key, { at: Date.now() - 3540e3, w: old?.w || null, spot }); });
+  }
+  return skies.get(key).w;
+}
+const skyMini = w => h('span', { class: 'sky' }, w.past ? '작년 ' : icRaw(skyIcon(sky(w.code)[0])), `${w.max}°`);
+const skyChip = (day, w) => w && h('button', { class: 'skychip', 'aria-label': `${dayName(day)} 날씨 자세히 보기`, onclick: () => showWeather(day) },
+  w.past ? h('i', {}, '작년') : icRaw(skyIcon(sky(w.code)[0])), h('b', {}, `${w.max}°`), h('span', {}, `${w.min}°`));
+
+function showWeather(first) {
+  const ds = days(), body = h('div', { class: 'wx' });
+  const draw = day => {
+    const w = weather(day), spot = weatherSpot(S.trip, day), place = spot?.name || S.trip.meta.city || '';
+    const pick = h('div', { class: 'wxdays' }, ds.map(d => { const x = weather(d); return h('button', { type: 'button', class: d === day ? 'on' : '', 'aria-pressed': String(d === day), onclick: () => draw(d) }, h('small', {}, dayName(d)), x ? (x.past ? h('i', {}, '작년') : icRaw(skyIcon(sky(x.code)[0]))) : h('i', {}, '–'), h('b', {}, x ? `${x.max}°` : ''), h('span', {}, x ? `${x.min}°` : '')); }));
+    const fact = (k, v) => h('div', {}, h('small', {}, k), h('b', {}, v));
+    const now = !w ? h('p', { class: 'hint' }, '이 날짜의 날씨는 아직 알 수 없어요.')
+      : w.past ? [h('div', { class: 'wxnow' }, h('div', {}, h('b', {}, `${w.max}° / ${w.min}°`), h('span', {}, `작년 같은 날 (${w.past.replaceAll('-', '.')}) 기록`))),
+        h('p', { class: 'hint' }, `예보는 약 2주 전부터 나와요. 그때까지는 작년 기온을 참고해 옷을 챙기세요. ${w.sum >= 1 ? `작년 이날은 비나 눈이 ${Math.round(w.sum)}mm 왔어요.` : '작년 이날은 비가 거의 없었어요.'}`)]
+        : [h('div', { class: 'wxnow' }, icRaw(skyIcon(sky(w.code)[0])), h('div', {}, h('b', {}, `${w.max}° / ${w.min}°`), h('span', {}, [sky(w.code)[1], place].filter(Boolean).join(' · ')))),
+          h('div', { class: 'wxfacts' }, fact('낮 비·눈 확률', `${w.pop}%`), fact('하루 강수량', `${w.sum}mm`), fact('최대 바람', `${Math.round(w.wind ?? 0)}m/s`), fact('해 뜸·짐', `${w.rise} · ${w.set}`)),
+          w.dawn ? h('p', { class: 'hint dawn' }, '새벽에는 비나 눈이 올 수 있어요.') : null,
+          h('div', { class: 'wxhours' }, w.hours.filter(x => x.hour >= 6 && Number.isFinite(x.temp)).map(x => { const night = `${String(x.hour).padStart(2, '0')}:00` < w.rise || `${String(x.hour).padStart(2, '0')}:00` >= w.set; return h('div', {}, h('small', {}, `${x.hour}시`), icRaw(skyIcon(sky(x.code, night)[0])), h('b', {}, `${Math.round(x.temp)}°`), h('span', {}, x.pop >= 10 ? `${x.pop}%` : '')); })),
+          day > localDay(new Date(Date.now() + 7 * 864e5)) ? h('p', { class: 'hint' }, '일주일 넘게 남은 예보라 바뀔 수 있어요. 출발 전에 다시 확인하세요.') : null];
+    const x = body.querySelector('.wxdays')?.scrollLeft;
+    body.replaceChildren(pick, ...[now].flat().filter(Boolean), h('p', { class: 'hint src' }, '날씨 자료: ', link('https://open-meteo.com/', '', 'Open-Meteo.com')));
+    if (x !== undefined) pick.scrollLeft = x; else requestAnimationFrame(() => { const on = pick.querySelector('.on'); if (on) pick.scrollLeft = on.offsetLeft - pick.offsetLeft - 40; });
+  };
+  draw(first);
+  openSheet('날씨', [body], '닫기', () => {});
+}
+
 function renderTrip() {
   if (!ui) buildTrip();
   const { meta } = S.trip;
@@ -317,14 +378,14 @@ function renderTrip() {
   const ds = days();
   if (!['all', 'wish', 'book'].includes(S.tab) && !ds.includes(S.tab)) S.tab = ds[0];
   const today = localDay();
-  const tab = (id, a, b, color) => h('button', {
+  const tab = (id, a, b, color, w) => h('button', {
     class: 'tab' + (S.tab === id ? ' on' : ''), 'aria-pressed': String(S.tab === id), style: color ? `--c:${color}` : '',
     onclick: () => { S.tab = id; ui.fitKey = ''; renderTrip(); ui.list.scrollTop = 0; },
-  }, h('b', {}, a), b ? h('small', {}, b) : null);
+  }, h('b', {}, a), b ? h('small', {}, b, w ? skyMini(w) : null) : null);
   const wish = wishItems().length;
   const x = ui.tabs.scrollLeft;
   ui.tabs.replaceChildren(tab('all', '전체', '한눈에'), tab('book', '예약', '항공·숙소'),
-    ...ds.map((d, i) => tab(d, `${i + 1}일차`, dayName(d) + (d === today ? ' 오늘' : ''), colorOf(i))),
+    ...ds.map((d, i) => tab(d, `${i + 1}일차`, dayName(d) + (d === today ? ' 오늘' : ''), colorOf(i), weather(d))),
     tab('wish', '가고 싶은 곳', wish ? wish + '곳' : '날짜 미정'));
   ui.tabs.scrollLeft = x;
   if (ui.shownTab !== S.tab) {
@@ -489,7 +550,7 @@ function listDay(day, idx) {
   const routes = gmapRoutes(mainSegment(rows));
   const stay = entries(S.trip.bookings).find(b => b.type === 'stay' && b.inDate <= day && day < b.outDate);
   ui.list.replaceChildren(
-    h('div', { class: 'dayhead2', style: `--c:${color}` }, h('h2', {}, `${idx + 1}일차`), h('span', {}, dayName(day)),
+    h('div', { class: 'dayhead2', style: `--c:${color}` }, h('h2', {}, `${idx + 1}일차`), h('span', {}, dayName(day)), skyChip(day, weather(day)),
       h('div', { class: 'sorts' },
         rows.length > 2 ? h('button', { onclick: () => resort(day, sortByDistance, '가까운 순서로 정리했어요.') }, '거리순') : null,
         rows.some(r => r.time) && rows.length > 1 ? h('button', { onclick: () => resort(day, sortByTime, '시간 순서로 정리했어요.') }, '시간순') : null)),
@@ -530,7 +591,7 @@ function listAll(ds) {
     const rows = composeDay(S.trip, d);
     let n = 0;
     return h('section', { class: 'daybox', style: `--c:${colorOf(i)}` },
-      h('button', { class: 'dayhead', onclick: () => { S.tab = d; ui.fitKey = ''; renderTrip(); } }, h('b', {}, `${i + 1}일차`), dayName(d), h('span', {}, '열기 ›')),
+      h('button', { class: 'dayhead', onclick: () => { S.tab = d; ui.fitKey = ''; renderTrip(); } }, h('b', {}, `${i + 1}일차`), dayName(d), weather(d) ? skyMini(weather(d)) : null, h('em', {}, '열기 ›')),
       rows.length ? h('ul', { class: 'rows' }, rows.map(r => rowEl(r, r.src === 'item' ? ++n : 0, colorOf(i), false))) : h('p', { class: 'hint' }, '일정 없음'));
   }));
 }
