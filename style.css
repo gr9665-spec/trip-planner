@@ -196,3 +196,7 @@ dialog form { display: flex; flex-direction: column; max-height: 92dvh; }
 .gateic { width: 60px; height: 60px; border-radius: 20px; background: var(--blue); color: #fff; display: grid; place-items: center; }
 .gateic svg { width: 28px; height: 28px; }
 .field + .hint { margin-top: 9px; }
+.lookup { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.lookup .btn { flex: none; }
+.lookup .hint { margin: 0; }
+.lookup a { color: var(--blue); font-weight: 700; white-space: nowrap; }

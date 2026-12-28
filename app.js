@@ -2,6 +2,7 @@ import { firebaseConfig } from './config.js';
 import { dropCache, openStore, readCache } from './store.js';
 import { searchPlaces } from './places.js';
 import { AIRPORTS } from './airports.js';
+import { findFlight, parseFlightNo } from './flights.js';
 import {
   composeDay, dateList, distKm, fmtDist, gmapDir, gmapPlace, gmapRoutes, hasPos, mainSegment,
   moveRow, parsePasted, reorderPatch, segments, sortByDistance, sortByTime,
@@ -596,15 +597,19 @@ const airLabel = a => `${a[1]} (${a[0]})`;
 function airportInput(cur) {
   if (!document.getElementById('airports')) document.body.append(h('datalist', { id: 'airports' }, AIRPORTS.map(a => h('option', { value: airLabel(a) }))));
   const el = h('input', { list: 'airports', maxLength: 60, placeholder: '예: 오사카', value: cur ? (cur.code ? `${cur.name} (${cur.code})` : cur.name) : '' });
+  // 목록에 없는 공항도 불러온 좌표를 잃지 않게 들고 있는다
+  let known = cur;
+  const label = a => (a.code ? `${a.name} (${a.code})` : a.name);
   const read = () => {
     const s = el.value.trim();
     if (!s) return null;
+    if (hasPos(known) && s === label(known)) return known;
     const code = s.match(/\(?\b([A-Za-z]{3})\)?$/)?.[1].toUpperCase();
     const a = AIRPORTS.find(x => x[0] === code) || AIRPORTS.find(x => x[1] === s) || (hits => (hits.length === 1 ? hits[0] : null))(AIRPORTS.filter(x => x[1].includes(s)));
     return a ? { name: a[1], code: a[0], lat: a[2], lng: a[3] } : { name: s };
   };
   el.addEventListener('change', () => { const a = read(); if (a?.code) el.value = `${a.name} (${a.code})`; });
-  return { el, read };
+  return { el, read, set: a => { known = a; el.value = label(a); } };
 }
 
 function editBooking(b) {
@@ -616,11 +621,33 @@ function editBooking(b) {
   const time = v => h('input', { type: 'time', value: v || '' });
   const draw = () => {
     if (type === 'flight') {
-      const name = h('input', { maxLength: 120, value: b.name || '', placeholder: '예: 대한항공 KE723' });
+      const name = h('input', { maxLength: 120, value: b.name || '', placeholder: '편명 (예: KE723)' });
       const from = airportInput(b.from), to = airportInput(b.to);
       const dd = date(b.depDate || b.date || m.start), dt = time(b.depTime), ad = date(b.arrDate || b.date || m.start), at = time(b.arrTime);
       dd.addEventListener('change', () => { if (ad.value < dd.value) ad.value = dd.value; });
-      box.replaceChildren(field('항공편', name),
+      const msg = h('p', { class: 'hint', role: 'status' }), btn = h('button', { type: 'button', class: 'btn' }, '불러오기');
+      let asked = '';
+      const load = async force => {
+        const no = parseFlightNo(name.value);
+        if (!no) { if (force) msg.textContent = 'KE723처럼 편명을 적어주세요.'; return; }
+        const code = no.airline + no.no;
+        if (asked === code || (!force && (from.el.value || to.el.value))) return;
+        asked = code; btn.disabled = true; msg.textContent = '노선을 찾는 중이에요…';
+        const times = link(`https://www.google.com/search?q=${encodeURIComponent(code + ' 항공편 출발 도착 시간')}`, '', `${code} 시간 찾아보기`);
+        try {
+          const f = await findFlight(no);
+          if (parseFlightNo(name.value)?.no !== no.no) msg.textContent = '';
+          else if (!f) msg.replaceChildren('이 편명은 노선 기록이 없어요. 공항을 직접 골라주세요. ', times);
+          else {
+            name.value = f.name; from.set(f.from); to.set(f.to);
+            msg.replaceChildren(`${f.from.name} → ${f.to.name} 노선이에요. 예약 내역과 같은지 확인하고 시간을 적어주세요. `, times);
+          }
+        } catch (e) { console.error(e); msg.textContent = '지금은 불러오지 못했어요. 공항을 직접 골라주세요.'; }
+        asked = ''; btn.disabled = false;
+      };
+      btn.addEventListener('click', () => load(true));
+      name.addEventListener('change', () => load(false));
+      box.replaceChildren(field('항공편', name), h('div', { class: 'lookup' }, btn, msg),
         h('div', { class: 'two' }, field('출발 공항', from.el), field('도착 공항', to.el)),
         h('div', { class: 'two' }, field('출발 날짜', dd), field('출발 시간', dt)),
         h('div', { class: 'two' }, field('도착 날짜', ad), field('도착 시간 (현지)', at)));
