@@ -236,9 +236,24 @@ export function isGoogleMapUrl(u) {
     const x = new URL(u);
     if (x.protocol !== 'https:') return false;
     return x.hostname === 'maps.app.goo.gl' || (x.hostname === 'goo.gl' && x.pathname.startsWith('/maps')) ||
-      /^maps\.google\.(com|co\.[a-z]{2}|[a-z]{2})$/.test(x.hostname) ||
-      (/^(www\.)?google\.(com|co\.[a-z]{2}|[a-z]{2})$/.test(x.hostname) && x.pathname.startsWith('/maps'));
+      /^maps\.google\.(com(\.[a-z]{2})?|co\.[a-z]{2}|[a-z]{2})$/.test(x.hostname) ||
+      (/^(www\.)?google\.(com(\.[a-z]{2})?|co\.[a-z]{2}|[a-z]{2})$/.test(x.hostname) && x.pathname.startsWith('/maps'));
   } catch { return false; }
+}
+
+export const isShortMapUrl = u => /^https:\/\/(maps\.app\.goo\.gl|goo\.gl\/maps)\//.test(u || '');
+
+// 휴대폰에서 공유한 링크에는 좌표 없이 '가게, 주소' 또는 '〒우편번호 주소 가게'만 있다 → 이름과 주소로 나눈다
+export function splitShared(longUrl) {
+  let t;
+  try { const u = new URL(longUrl); t = u.searchParams.get('q') || u.searchParams.get('query') || decodeURIComponent(u.pathname.match(/\/place\/([^/@]+)/)?.[1] || '').replace(/\+/g, ' '); } catch { return null; }
+  t = t.normalize('NFKC').replace(/[−–—‐]/g, '-').replace(/\s+/g, ' ').trim();
+  if (!t || /^-?[\d.]+, ?-?[\d.]+$/.test(t)) return null;
+  const zip = t.match(/(?<!\d)(\d{3}-\d{4})(?![\d-])/)?.[1] || '';
+  const front = t.match(/^(?:(?:일본|日本|Japan)[,、 ]*)?〒?\d{3}-\d{4} ?(.+)$/i);
+  if (!front) { const c = t.indexOf(', '); return c > 0 ? { name: t.slice(0, c), addr: t.slice(c + 2), zip } : { name: t, addr: '', zip }; }
+  const m = front[1].match(/^(.*?(?:\d+ ?(?:chome|초메|丁目)[- ]?)?\d+(?:-\d+)*(?:番地?(?:\d+号?)?)?)(?: (.+))?$/i);
+  return m ? { name: (m[2] || '').replace(/^(?:B?\d+F|\d+階|\d+층)\s+/i, ''), addr: m[1], zip } : { name: '', addr: front[1], zip };
 }
 
 // 붙여넣은 글에서 좌표나 구글맵 주소를 찾는다. 아니면 null

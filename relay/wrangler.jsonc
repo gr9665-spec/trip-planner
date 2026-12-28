@@ -1,0 +1,8 @@
+{
+  // 배포: npx wrangler deploy (Cloudflare 로그인 필요)
+  "name": "trip-map-link",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "observability": { "enabled": false }
+}

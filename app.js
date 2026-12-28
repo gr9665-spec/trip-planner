@@ -1,6 +1,6 @@
 import { firebaseConfig } from './config.js';
 import { dropCache, openStore, readCache } from './store.js';
-import { pastedAddress, searchPlaces } from './places.js';
+import { expandLink, pastedAddress, searchPlaces } from './places.js';
 import { AIRPORTS } from './airports.js';
 import { inJapan, koreanTile } from './romaji.js';
 import { sky, skyIcon, weatherFor, weatherSpot } from './weather.js';
@@ -768,7 +768,12 @@ function placePicker(init, onName) {
     if (g) {
       v.gurl = g.gurl;
       if (g.name) onName(g.name);
-      state.textContent = '짧은 구글맵 링크에는 좌표가 없어요. 링크는 저장해 둘게요. 아래 지도를 눌러 위치도 찍어주세요.';
+      state.textContent = '링크를 여는 중이에요…';
+      const x = await expandLink(g.gurl, near()).catch(e => { console.warn(e); return null; });
+      if (input.value.trim() !== q || v.gurl !== g.gurl) return;
+      if (hasPos(x)) return pick({ ...x, gurl: g.gurl }, '위치를 가져왔어요. 핀이 맞는지 봐주세요.');
+      if (x?.name) onName(x.name);
+      state.textContent = (x?.name ? '이름은 가져왔는데 위치를 못 찾았어요.' : '이 링크에서 위치를 못 찾았어요.') + ' 링크는 저장해 둘게요. 아래 지도를 눌러 위치를 찍어주세요.';
       return;
     }
     state.textContent = '찾는 중이에요…';
@@ -880,7 +885,15 @@ function stopInput(cur, placeholder) {
     if (!q) return;
     const g = parsePasted(q);
     if (g && hasPos(g)) { el.value = g.name || '지도에서 고른 곳'; known = { name: el.value, lat: g.lat, lng: g.lng }; return say(); }
-    if (g) { msg.textContent = '짧은 구글맵 링크에는 위치가 없어요. 이름을 적어주세요.'; return; }
+    if (g) {
+      msg.textContent = '링크를 여는 중이에요…';
+      const x = await expandLink(g.gurl, near()).catch(e => { console.warn(e); return null; });
+      if (el.value.trim() !== q) return;
+      if (!hasPos(x)) { msg.textContent = '이 링크에서 위치를 못 찾았어요. 이름을 적어주세요.'; return; }
+      el.value = (x.name || '지도에서 고른 곳').slice(0, 80);
+      known = { name: el.value, lat: x.lat, lng: x.lng };
+      return say();
+    }
     found.replaceChildren(); msg.textContent = '찾는 중이에요…';
     try {
       const got = (await searchPlaces(q, near())).slice(0, 5);

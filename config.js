@@ -8,3 +8,5 @@ export const firebaseConfig = {
   messagingSenderId: '190246568293',
   appId: '1:190246568293:web:f9f721a653bedc92bb218c',
 };
+// 구글맵 짧은 링크를 펴주는 중계 서버 (relay/worker.js). 비우면 짧은 링크는 저장만 한다.
+export const relayUrl = 'https://trip-map-link.triplan-friends.workers.dev/';

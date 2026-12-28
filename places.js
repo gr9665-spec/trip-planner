@@ -1,5 +1,6 @@
 // 무료 장소 검색 (OpenStreetMap). 자동완성 없이 검색 버튼을 누를 때만 요청한다.
-import { distKm, hasPos } from './logic.js';
+import { distKm, hasPos, isShortMapUrl, parsePasted, splitShared } from './logic.js';
+import { relayUrl } from './config.js';
 
 async function getJson(url) {
   const c = new AbortController();
@@ -143,7 +144,38 @@ export function pastedAddress(q) {
   const ko = t.match(/(?:[가-힣]+[현도부] )?[가-힣]+시 [가-힣]+구? .*\d.*/), en = /\b(ward|chome|ku|city)\b/i.test(t) && /\d+-\d+/.test(t);
   return ko && /초메|\d-\d/.test(t) ? ko[0] : en ? t : '';
 }
+// 우편번호로 일본어 동네 이름을 얻고 번지를 붙인다. 번역보다 정확하다
+export function houseNo(t) {
+  const s = t.normalize('NFKC').replace(/[−–—‐]/g, '-').replace(/〒?\d{3}-\d{4}/, ' ');
+  const c = s.match(/(\d+) ?(?:chome|초메|丁目)[- ]?(\d+(?:-\d+)*)?/i);
+  if (c) return c[1] + '丁目' + (c[2] || '');
+  return s.match(/(?<![\d-])\d+(?:-\d+)*(?![\d-])/)?.[0] || '';
+}
+async function byZip(t) {
+  const zip = t.normalize('NFKC').replace(/[−–—‐]/g, '-').match(/(?<!\d)(\d{3})-(\d{4})(?![\d-])/), no = houseNo(t);
+  if (!zip || !no) return [];
+  const a = (await getJson('https://zipcloud.ibsnet.co.jp/api/search?zipcode=' + zip[1] + zip[2])).results?.[0];
+  if (!a?.address3) return [];
+  return (await gsi(a.address1 + a.address2 + a.address3 + no)).filter(p => p.name.startsWith(a.address1 + a.address2));
+}
+// 구글맵 짧은 링크 → { name, lat, lng, addr }. 위치까지 못 찾으면 이름만, 중계 서버가 안 되면 null
+export async function expandLink(url, near) {
+  if (!relayUrl || !isShortMapUrl(url)) return null;
+  const long = (await getJson(relayUrl + '?u=' + encodeURIComponent(url.split('?')[0]))).url;
+  const g = parsePasted(long);
+  if (!g) return null;
+  const s = splitShared(long);
+  if (hasPos(g)) return { name: g.name || s?.name || '', lat: g.lat, lng: g.lng, addr: '' };
+  if (!s) return null;
+  const ja = /[都道府県].*[市区町村]/.test(s.addr);
+  let hit = (await byZip(`${s.zip} ${s.addr}`).catch(() => []))[0] || (ja && (await gsi(s.addr.replace(/[\s,、]/g, '')).catch(() => []))[0]) || (!ja && s.addr && (await fromAddress(s.addr).catch(() => []))[0]);
+  // 일본 밖이거나 주소가 없으면 이름으로 찾되, 이름이 같은 곳만 믿는다
+  if (!hit && s.name) hit = (await nominatim(`${s.name} ${s.addr}`.trim(), near).catch(() => [])).find(p => flat(p.name) === flat(s.name));
+  return { name: s.name, addr: hit ? s.addr : '', ...(hit && { lat: hit.lat, lng: hit.lng }) };
+}
 async function fromAddress(q) {
+  const zipped = await byZip(q).catch(() => []);
+  if (zipped.length) return zipped;
   const a = pastedAddress(q);
   if (!a) return [];
   const j = await getJson('https://api.mymemory.translated.net/get?' + new URLSearchParams({ q: a, langpair: (/[가-힣]{3}/.test(a) ? 'ko' : 'en') + '|ja' }));
