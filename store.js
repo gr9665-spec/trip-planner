@@ -76,6 +76,10 @@ async function fireStore(config) {
       });
       return () => { stop(); f.remove(me).catch(() => {}); };
     },
+    // 작은 사진은 일정 안에, 큰 사진은 따로 둔다 (일정을 열 때마다 큰 사진까지 받지 않도록)
+    addPhoto: (id, path, pid, { thumb, full }) => f.update(f.ref(db), { [`photos/${id}/${pid}`]: full, [`trips/${id}/${path}/photos/${pid}`]: thumb }),
+    getPhoto: (id, pid) => new Promise((ok, no) => f.onValue(f.ref(db, `photos/${id}/${pid}`), s => ok(s.val()), no, { onlyOnce: true })),
+    dropPhotos: (id, pids) => f.update(f.ref(db, 'photos/' + id), Object.fromEntries(pids.map(p => [p, null]))),
     // 비밀번호를 새로 걸거나 바꾼다. 바꾸면 나머지 사람은 새 비밀번호를 다시 넣어야 한다.
     async lock(id, pw) {
       const [me, hash] = await Promise.all([signIn(), lockHash(id, pw)]);

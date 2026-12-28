@@ -201,3 +201,24 @@ dialog form { display: flex; flex-direction: column; max-height: 92dvh; }
 .lookup .hint { margin: 0; }
 .lookup a { color: var(--blue); font-weight: 700; white-space: nowrap; }
 .picks { display: grid; gap: 6px; margin-top: 8px; }
+.place, .book { flex-wrap: wrap; }
+.photos { flex: 0 0 100%; display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 10px; }
+.photos button { flex: none; width: 76px; height: 76px; border-radius: 14px; overflow: hidden; background: #f3f5f7; }
+.photos img, .photogrid img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.by { flex: none; font-size: 12px; font-weight: 700; color: var(--blue); background: #e8f1fe; border-radius: 99px; padding: 4px 9px; }
+.photobox { margin-top: 16px; }
+.photohead { display: flex; align-items: center; justify-content: space-between; min-height: 36px; font-weight: 700; font-size: 14px; }
+.photohead .btn { min-height: 36px; padding: 0 14px; font-size: 13px; }
+.photogrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 6px; }
+.photogrid > * { position: relative; aspect-ratio: 1; border-radius: 14px; overflow: hidden; background: #f3f5f7; }
+.photogrid > div > button:first-child { width: 100%; height: 100%; }
+.photogrid .rm { position: absolute; top: 0; right: 0; width: 34px; height: 34px; font-size: 18px; color: #fff; background: #15181cb0; border-radius: 0 0 0 14px; }
+.addphoto { font-size: 24px; color: var(--soft); border: 1.5px dashed #c9d0d8; }
+.addphoto small { display: block; font-size: 12px; }
+.viewer { overflow: hidden; width: 100vw; max-width: none; height: 100dvh; max-height: none; margin: 0; border-radius: 0; background: #0e1013; color: #fff; }
+.viewer img { display: block; width: 100%; height: 100%; object-fit: contain; touch-action: pan-y pinch-zoom; user-select: none; }
+.viewer p { position: absolute; left: 0; right: 0; bottom: 20px; margin: 0; text-align: center; font-size: 14px; }
+.viewer button { position: absolute; width: 48px; height: 48px; border-radius: 50%; background: #000000a6; color: #fff; font-size: 26px; }
+.viewer .x { top: 14px; right: 14px; }
+.viewer .prev { left: 10px; top: calc(50% - 24px); }
+.viewer .next { right: 10px; top: calc(50% - 24px); }

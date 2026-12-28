@@ -3,6 +3,7 @@ import { dropCache, openStore, readCache } from './store.js';
 import { searchPlaces } from './places.js';
 import { AIRPORTS } from './airports.js';
 import { inJapan, koreanTile } from './romaji.js';
+import { isPhoto, shrink } from './photos.js';
 import { findFlight, parseFlightNo, routeMismatch } from './flights.js';
 import {
   composeDay, dateList, distKm, fmtDist, gmapDir, gmapPlace, gmapRoutes, hasPos, mainSegment,
@@ -355,6 +356,109 @@ function rowText(r) {
 }
 const target = r => (r.kind === 'place' ? r.item : r.kind === 'dep' ? r.booking.from : r.kind === 'arr' ? r.booking.to : r.booking) || {};
 
+/* ---------- 사진 ---------- */
+const photosOf = o => Object.entries(o?.photos || {}).filter(([, t]) => isPhoto(t)).sort(([a], [b]) => (a < b ? -1 : 1));
+const bigPhotos = new Map();
+
+function photoStrip(o) {
+  const ps = photosOf(o);
+  return ps.length ? h('div', { class: 'photos' }, ps.map(([pid, t], i) => h('button', { type: 'button', 'aria-label': `사진 ${i + 1} 크게 보기`, onclick: () => viewPhotos(ps, i) }, h('img', { src: t, alt: '', loading: 'lazy' })))) : null;
+}
+
+function viewPhotos(ps, i) {
+  const box = h('dialog', { class: 'viewer' }), img = h('img', { alt: '사진' }), msg = h('p', { role: 'status' }), id = S.id;
+  const go = async n => {
+    i = (n + ps.length) % ps.length;
+    const [pid, thumb, ready] = ps[i];
+    img.src = ready || bigPhotos.get(pid) || thumb;
+    msg.textContent = ps.length > 1 ? `${i + 1} / ${ps.length}` : '';
+    if (ready || bigPhotos.has(pid)) return;
+    try {
+      const big = await store.getPhoto(id, pid);
+      if (!isPhoto(big)) throw new Error('사진 없음');
+      bigPhotos.set(pid, big);
+      if (ps[i][0] === pid) img.src = big;
+    } catch (e) { console.warn(e); if (ps[i][0] === pid) msg.textContent = '큰 사진을 불러오지 못했어요.'; }
+  };
+  let x0 = null;
+  img.addEventListener('pointerdown', e => { x0 = e.clientX; });
+  img.addEventListener('pointerup', e => { const d = e.clientX - (x0 ?? e.clientX); x0 = null; if (Math.abs(d) > 40 && ps.length > 1) go(i + (d < 0 ? 1 : -1)); });
+  box.addEventListener('click', e => { if (e.target === box) box.close(); });
+  box.addEventListener('keydown', e => { if (ps.length > 1 && e.key === 'ArrowRight') go(i + 1); if (ps.length > 1 && e.key === 'ArrowLeft') go(i - 1); });
+  box.addEventListener('close', () => box.remove());
+  img.draggable = false;
+  box.append(img, msg, h('button', { type: 'button', class: 'x', 'aria-label': '닫기', onclick: () => box.close() }, '×'),
+    ...(ps.length > 1 ? [h('button', { type: 'button', class: 'prev', 'aria-label': '이전 사진', onclick: () => go(i - 1) }, '‹'), h('button', { type: 'button', class: 'next', 'aria-label': '다음 사진', onclick: () => go(i + 1) }, '›')] : []));
+  document.body.append(box);
+  box.showModal();
+  go(i);
+}
+
+const MAX_PHOTOS = 8;
+let pastePhotos = null;
+document.addEventListener('paste', e => {
+  const files = [...(e.clipboardData?.files || [])].filter(f => f.type.startsWith('image/'));
+  if (files.length && sheet.open && pastePhotos?.(files)) e.preventDefault();
+});
+
+function photoField(o) {
+  if (store.mode === 'local') return { el: null, commit() {} };
+  const list = photosOf(o).map(([pid, thumb]) => ({ pid, thumb })), gone = [];
+  let busy = 0;
+  const grid = h('div', { class: 'photogrid' }), msg = h('p', { class: 'hint', role: 'status' });
+  const file = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: () => { add([...file.files]); file.value = ''; } });
+  const draw = () => grid.replaceChildren(...list.map((p, i) => h('div', {},
+    h('button', { type: 'button', 'aria-label': `사진 ${i + 1} 크게 보기`, onclick: () => viewPhotos(list.map(x => [x.pid, x.thumb, x.full]), i) }, h('img', { src: p.thumb, alt: '' })),
+    h('button', { type: 'button', class: 'rm', 'aria-label': `사진 ${i + 1} 빼기`, onclick: () => { list.splice(list.indexOf(p), 1); if (!p.full) gone.push(p.pid); draw(); } }, '×'))),
+  list.length < MAX_PHOTOS ? h('button', { type: 'button', class: 'addphoto', onclick: () => file.click() }, '+', h('small', {}, '사진')) : '');
+  const add = files => {
+    busy++;
+    msg.textContent = '사진을 준비하는 중이에요…';
+    return (async () => {
+      let note = '';
+      for (const f of files) {
+        if (list.length >= MAX_PHOTOS) { note = `사진은 ${MAX_PHOTOS}장까지 넣을 수 있어요.`; break; }
+        try { list.push({ pid: Date.now().toString(36) + newId(5), ...await shrink(f) }); draw(); }
+        catch (e) { console.warn(e); note = '열 수 없는 사진이 있어요. 화면을 캡처해서 넣어보세요.'; }
+      }
+      busy--;
+      msg.textContent = note;
+    })();
+  };
+  const paste = async () => {
+    try {
+      const files = [];
+      for (const it of await navigator.clipboard.read()) { const t = it.types.find(x => x.startsWith('image/')); if (t) files.push(await it.getType(t)); }
+      if (files.length) add(files); else msg.textContent = '복사해 둔 사진이 없어요. 사진을 먼저 복사해 주세요.';
+    } catch { msg.textContent = '붙여넣기를 허용하지 않았어요. 사진 버튼으로 골라주세요.'; }
+  };
+  draw();
+  const el = h('div', { class: 'photobox' }, h('div', { class: 'photohead' }, h('span', {}, '사진'), navigator.clipboard?.read ? h('button', { type: 'button', class: 'btn', onclick: paste }, '붙여넣기') : null), grid, file, msg);
+  pastePhotos = files => el.isConnected && (add(files), true);
+  return {
+    el,
+    ready: () => !busy || (toast('사진을 준비하는 중이에요. 잠시만요.'), false),
+    // 글을 먼저 저장한 뒤 부른다
+    async commit(kind, id) {
+      const trip = S.id, fresh = list.filter(p => p.full);
+      if (gone.length) {
+        save(Object.fromEntries(gone.map(p => [`${kind}/${id}/photos/${p}`, null])));
+        store.dropPhotos(trip, gone).catch(e => console.warn(e));
+      }
+      if (!fresh.length) return;
+      toast('사진을 올리는 중이에요…');
+      try {
+        for (const p of fresh) {
+          if (S.id === trip && !S.trip?.[kind]?.[id]) return;
+          await store.addPhoto(trip, `${kind}/${id}`, p.pid, p);
+          bigPhotos.set(p.pid, p.full);
+        }
+        toast(`사진 ${fresh.length}장을 넣었어요.`);
+      } catch (e) { console.error(e); toast(/permission/i.test(`${e?.code} ${e?.message}`) ? 'Firebase 규칙을 새 내용으로 게시해야 사진을 넣을 수 있어요.' : '사진을 올리지 못했어요. 인터넷 연결을 확인해 주세요.'); }
+    },
+  };
+}
+
 function rowEl(r, n, color, drag) {
   const t = rowText(r), p = target(r);
   return h('li', { class: 'row' + (r.src === 'booking' ? ' booked' : ''), 'data-key': r.key, style: `--c:${color}` },
@@ -364,7 +468,9 @@ function rowEl(r, n, color, drag) {
         r.time ? h('time', {}, r.time) : null, h('b', {}, t.title || '이름 없음'), t.sub ? h('small', {}, t.sub) : null),
       hasPos(p) ? link(gmapDir(p), 'go', ic('go'), '길찾기')
         : p.gurl || r.kind === 'place' ? link(gmapPlace(p, t.title), 'go', ic('pin'), '구글맵') : null,
-      drag ? h('button', { class: 'grip', 'aria-label': '끌어서 순서 바꾸기', title: '끌어서 순서 바꾸기' }, '⠿') : null));
+      r.src === 'item' && S.tab === 'wish' && r.item.by ? h('span', { class: 'by' }, r.item.by) : null,
+      drag ? h('button', { class: 'grip', 'aria-label': '끌어서 순서 바꾸기', title: '끌어서 순서 바꾸기' }, '⠿') : null,
+      ['place', 'dep', 'in', 'etc'].includes(r.kind) ? photoStrip(r.src === 'item' ? r.item : r.booking) : null));
 }
 
 function listDay(day, idx) {
@@ -451,7 +557,7 @@ function listBookings(ds) {
     return h('article', { class: 'book' },
       h('button', { class: 'what', onclick: () => editBooking(b) }, h('b', { class: 'bname' }, ic(b.type === 'flight' ? 'plane' : b.type === 'stay' ? 'bed' : 'ticket'), b.name || '항공편'), body,
         b.memo ? h('small', {}, b.memo) : null, out ? h('small', { class: 'warn' }, '여행 기간 밖의 예약이라 일정에는 보이지 않아요.') : null),
-      hasPos(to) ? link(gmapDir(to), 'go', b.type === 'flight' ? '공항 길찾기' : '길찾기') : null);
+      hasPos(to) ? link(gmapDir(to), 'go', b.type === 'flight' ? '공항 길찾기' : '길찾기') : null, photoStrip(b));
   };
   ui.list.replaceChildren(
     h('div', { class: 'tools' }, ...[['flight', '+ 항공'], ['stay', '+ 숙소'], ['etc', '+ 식당·티켓']].map(([type, t]) => h('button', { class: 'btn', onclick: () => editBooking({ type }) }, t))),
@@ -608,6 +714,9 @@ function diff(base, before, after) {
 function remove(kind, obj) {
   const { id, ...data } = obj;
   save({ [`${kind}/${id}`]: null });
+  // 되돌리기를 누를 시간이 지난 뒤 큰 사진도 지운다
+  const trip = S.id, pids = Object.keys(data.photos || {});
+  if (pids.length) setTimeout(() => { if (S.id === trip && !S.trip?.[kind]?.[id]) store.dropPhotos(trip, pids).catch(e => console.warn(e)); }, 9000);
   toast(`'${data.name || '항목'}' 삭제했어요.`, '되돌리기', () => save({ [`${kind}/${id}`]: data }));
 }
 
@@ -621,8 +730,10 @@ function editPlace(item) {
   day.value = ds.includes(item.day) ? item.day : '';
   const time = h('input', { type: 'time', value: item.time || '' });
   const memo = h('textarea', { rows: 3, maxLength: 1000, value: item.memo || '', placeholder: '먹을 메뉴, 영업시간, 준비물 등' });
+  const photos = photoField(item);
   openSheet(isNew ? '장소 추가' : '장소 수정', [picker.el, field('이름', name),
-    h('div', { class: 'two' }, field('날짜', day), field('시간 (선택)', time)), field('메모', memo)], '저장', () => {
+    h('div', { class: 'two' }, field('날짜', day), field('시간 (선택)', time)), field('메모', memo), photos.el], '저장', () => {
+    if (photos.ready?.() === false) return false;
     if (!name.value.trim()) { toast('장소 이름을 적어주세요.'); return false; }
     if (!isNew && !stillThere('items', item.id)) return;
     const id = item.id || newId(10);
@@ -634,6 +745,7 @@ function editPlace(item) {
     }
     if (isNew) patch[`items/${id}/by`] = S.me || '';
     if (Object.keys(patch).length) save(patch);
+    photos.commit('items', id);
   }, isNew ? null : () => remove('items', item));
 }
 
@@ -661,6 +773,7 @@ function editBooking(b) {
   let type = b.type || 'etc', read;
   const box = h('div', {});
   const memo = h('textarea', { rows: 2, maxLength: 1000, value: b.memo || '', placeholder: '터미널, 좌석, 연락처 등' });
+  const photos = photoField(b);
   const date = v => h('input', { type: 'date', value: v || '', required: true });
   const time = v => h('input', { type: 'time', value: v || '' });
   const draw = () => {
@@ -738,8 +851,9 @@ function editBooking(b) {
     type: 'button', 'aria-pressed': String(type === k), class: type === k ? 'on' : '', onclick: () => { type = k; drawSeg(); draw(); },
   }, t)));
   drawSeg(); draw();
-  openSheet(isNew ? '예약 추가' : '예약 수정', [isNew ? seg : null, box, field('메모', memo),
-    h('p', { class: 'hint' }, '링크를 아는 사람은 모두 볼 수 있어요. 여권번호, 예약번호, 결제 정보는 적지 마세요.')], '저장', () => {
+  openSheet(isNew ? '예약 추가' : '예약 수정', [isNew ? seg : null, box, field('메모', memo), photos.el,
+    h('p', { class: 'hint' }, '링크를 아는 사람은 모두 볼 수 있어요. 여권번호, 예약번호, 결제 정보는 적거나 사진으로 올리지 마세요.')], '저장', () => {
+    if (photos.ready?.() === false) return false;
     const got = read();
     if (!got) return false;
     if (!isNew && !stillThere('bookings', b.id)) return;
@@ -749,6 +863,7 @@ function editBooking(b) {
     if (!isNew && b.ord && Object.keys(patch).some(k => /(Date|Time|date|time)$/.test(k))) patch[`bookings/${id}/ord`] = null;
     if (Object.keys(patch).length) save(patch);
     if (isNew) toast('예약을 일정에 넣었어요.');
+    photos.commit('bookings', id);
   }, isNew ? null : () => remove('bookings', b));
 }
 
