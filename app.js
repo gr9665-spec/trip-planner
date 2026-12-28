@@ -695,7 +695,7 @@ const stays = () => entries(S.trip.bookings).filter(b => b.type === 'stay' && ha
   .filter((b, i, all) => all.findIndex(x => distKm(x, b) < 0.05) === i).map((b, i) => ({ ...b, color: STAY_COLORS[i % STAY_COLORS.length] }));
 function stayDistances(item, list) {
   if (!hasPos(item) || !list.length) return null;
-  return h('div', { class: 'stayways' }, list.map(b => ({ b, km: distKm(b, item) })).sort((x, y) => x.km - y.km).map(({ b, km }) =>
+  return h('div', { class: 'stayways' }, list.map(b => ({ b, km: distKm(b, item) })).sort((x, y) => x.km - y.km).filter((x, i) => i === 0 || x.km < 30).map(({ b, km }) => // 다른 도시 숙소는 빼고, 근처에 하나도 없으면 가장 가까운 곳만
     link(gmapDir(item, b), 'stayway', h('span', { class: 'sr' }, '숙소 '), h('i', { style: `--c:${b.color}` }, icRaw(BED)), h('span', { class: 'nm' }, b.name || '숙소'), h('b', {}, fmtDist(km)))));
 }
 function listWish() {
