@@ -142,8 +142,12 @@ function renderHome() {
     h('div', { class: 'hero' }, h('h1', {}, '이번엔', h('br'), '어디로 갈까요?'),
       h('p', { class: 'lead' }, '링크 하나로 친구들과 같이 짜는 여행 일정')),
     recent.length ? h('section', { class: 'recent' }, h('h2', {}, '내 여행'),
-      recent.map((r, i) => h('a', { href: '#t=' + r.id, class: 'trip', style: `--c:${colorOf(i)}` },
-      h('span', { class: 'tripic' }, ic('plane')), h('span', { class: 'tripname' }, h('b', {}, r.title), h('small', {}, `${dayName(r.start)} – ${dayName(r.end)}`)), h('em', {}, dday(r.start, r.end))))) : null,
+      recent.map((r, i) => h('div', { class: 'triprow' }, h('a', { href: '#t=' + r.id, class: 'trip', style: `--c:${colorOf(i)}` },
+      h('span', { class: 'tripic' }, ic('plane')), h('span', { class: 'tripname' }, h('b', {}, r.title), h('small', {}, `${dayName(r.start)} – ${dayName(r.end)}`)), h('em', {}, dday(r.start, r.end))),
+      h('button', { type: 'button', class: 'x', 'aria-label': `${r.title} 목록에서 빼기`, title: '목록에서 빼기', onclick: () => {
+        ls.set('recent', ls.get('recent', []).filter(x => x.id !== r.id)); renderHome();
+        toast(`'${r.title}' 목록에서 뺐어요. 여행은 지워지지 않아요.`, '되돌리기', () => { ls.set('recent', recent); if (!S.id) renderHome(); });
+      } }, '×')))) : null,
     h('form', {
       class: 'join', onsubmit: e => {
         e.preventDefault();
