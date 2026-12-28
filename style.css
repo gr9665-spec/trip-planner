@@ -392,3 +392,5 @@ span.leg { color: var(--soft); }
 .stayway b { color: var(--ink); white-space: nowrap; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .people span { padding: 0 9px; white-space: nowrap; }
+.plain .row { display: block; }
+.plain .row::before, .plain .row::after { display: none; }

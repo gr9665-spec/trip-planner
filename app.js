@@ -22,6 +22,7 @@ const svg = (d, extra = '') => `<svg viewBox="0 0 24 24" aria-hidden="true" fill
 const PLANE = svg('<path d="M21 3 3 10.5l7 3.5 3.5 7z"/><path d="m21 3-11 11"/>');
 const BED = svg('<path d="M3 19V6M3 16h18v3M21 16v-3a3 3 0 0 0-3-3h-7v6"/><circle cx="7" cy="11.5" r="1.8"/>');
 const TICKET = svg('<path d="M4 6h16v4a2 2 0 0 0 0 4v4H4v-4a2 2 0 0 0 0-4z"/><path d="M14 6v2M14 11v2M14 16v2"/>');
+const HEART = svg('<path d="M12 20s-7.500-4.600-7.500-10A4.200 4.200 0 0 1 12 7.300 4.200 4.200 0 0 1 19.500 10c0 5.400-7.500 10-7.500 10z"/>', 'style="fill:currentColor"');
 const ICONS = {
   back: svg('<path d="m15 5-7 7 7 7"/>'), go: svg('<path d="M12 3 21 12l-9 9-9-9z"/><path d="M9 14v-2.500h5.500M12.5 9.500l2 2-2 2"/>'),
   pin: svg('<path d="M12 21s7-6.2 7-11.500A7 7 0 0 0 5 9.500C5 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>'),
@@ -614,7 +615,7 @@ function photoField(o) {
 function rowEl(r, n, color, drag, hotels) {
   const t = rowText(r), p = target(r);
   return h('li', { class: 'row' + (r.src === 'booking' ? ' booked' : ''), 'data-key': r.key, style: `--c:${color}` },
-    h('span', { class: 'num' }, r.src === 'booking' ? icRaw(rowIcon(r)) : String(n)),
+    r.src === 'booking' || n ? h('span', { class: 'num' }, r.src === 'booking' ? icRaw(rowIcon(r)) : String(n)) : null,
     h('div', { class: 'place' },
       h('button', { class: 'what', onclick: () => (r.src === 'item' ? editPlace(r.item) : editBooking(r.booking)) },
         r.time ? h('time', {}, r.time) : null, h('b', {}, t.title || '이름 없음'), t.sub ? h('small', {}, t.sub) : null, r.src === 'item' && !hasPos(p) ? h('em', { class: 'nopin' }, '지도 핀 없음 · 눌러서 위치 넣기') : null),
@@ -704,7 +705,7 @@ function listWish() {
     h('div', { class: 'tools' }, h('button', { class: 'btn main', onclick: () => editPlace({}) }, '+ 장소')),
     hotels.length ? h('div', { class: 'staykey' }, hotels.map(b => h('button', { type: 'button', style: `--c:${b.color}`, 'aria-label': `${b.name || '숙소'} 지도에서 보기`, onclick: () => ui.map.setView([b.lat, b.lng], 15) }, icRaw(BED), h('span', {}, b.name || '숙소')))) : '',
     w.length && hotels.length ? h('p', { class: 'hint stayhint' }, '숙소를 누르면 지도에서 보여요. 거리는 직선거리이고, 누르면 구글맵 길찾기가 열려요.') : '',
-    w.length ? h('ul', { class: 'rows' }, w.map((i, n) => rowEl({ key: 'p:' + i.id, src: 'item', kind: 'place', item: i, time: i.time }, n + 1, '#5b6472', false, hotels)))
+    w.length ? h('ul', { class: 'rows plain' }, w.map(i => rowEl({ key: 'p:' + i.id, src: 'item', kind: 'place', item: i, time: i.time }, 0, '#5b6472', false, hotels)))
       : h('div', { class: 'empty' }, h('b', {}, '가고 싶은 곳을 모아두세요'), h('p', {}, '날짜는 나중에 정해도 돼요. 장소를 눌러 날짜를 고르면 일정으로 옮겨져요.')));
 }
 
@@ -759,7 +760,7 @@ function drawMap() {
   };
   if (S.tab === 'all') ds.forEach(day);
   else if (S.tab === 'wish') {
-    fit = wishItems().filter(hasPos).map(i => ({ ...i, kind: 'place', item: i })); wishItems().forEach((i, n) => { if (hasPos(i)) mark({ ...i, kind: 'place', item: i }, n + 1, '#5b6472', i.name || ''); });
+    fit = wishItems().filter(hasPos).map(i => ({ ...i, kind: 'place', item: i })); wishItems().forEach(i => { if (hasPos(i)) mark({ ...i, kind: 'place', item: i }, HEART, '#e23b5e', i.name || ''); }); // 순위처럼 보이지 않게 번호 대신 하트
     const hotels = stays();
     for (const b of hotels) mark({ ...b, kind: 'in', booking: b }, 0, b.color, b.name || '숙소', true);
     // 다른 도시의 숙소까지 맞추면 지도가 너무 작아지므로, 모아둔 곳과 가까운 숙소만 화면에 함께 넣는다
