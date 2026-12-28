@@ -395,4 +395,4 @@ span.leg { color: var(--soft); }
 .plain .row { display: block; }
 .plain .row::before, .plain .row::after { display: none; }
 .pin.heartpin { background: none; border: 0; box-shadow: none; color: var(--c); }
-.pin.heartpin svg { width: 32px; height: 32px; display: block; filter: drop-shadow(0 2px 2px #23262b66); }
+.pin.heartpin svg { width: 26px; height: 26px; display: block; filter: drop-shadow(0 0 1px #fff) drop-shadow(0 0 1px #fff) drop-shadow(0 0 2px #fff); }
