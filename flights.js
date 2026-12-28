@@ -17,13 +17,13 @@ const airport = a => {
   return own ? { name: own[1], code: own[0], lat: own[2], lng: own[3] } : { name: a.municipality || a.name, code: a.iata_code, lat: a.latitude, lng: a.longitude };
 };
 
-// 무료 기록이 옛 노선인 편명은 여기서 바로잡는다 (2026-12-28 확인)
-const FIXED = { LJ289: ['ICN', 'NGO'], LJ290: ['NGO', 'ICN'] };
+// 직접 확인한 편명: 출발, 도착, 출발 시간, 도착 시간(현지). 무료 기록에는 시간이 없고 노선도 옛것일 수 있다 (2026-12-28 확인)
+const FIXED = { LJ289: ['ICN', 'NGO', '07:30', '09:30'], LJ290: ['NGO', 'ICN', '10:40', '12:45'] };
 
 // 찾으면 노선, 기록이 없으면 null, 연결 문제면 예외
 export async function findFlight({ airline, no }) {
-  const fixed = FIXED[airline + no]?.map(c => airport({ iata_code: c }));
-  if (fixed) return { name: `${AIRLINES[airline]} ${airline}${no}`, from: fixed[0], to: fixed[1] };
+  const fixed = FIXED[airline + no];
+  if (fixed) return { name: `${AIRLINES[airline]} ${airline}${no}`, from: airport({ iata_code: fixed[0] }), to: airport({ iata_code: fixed[1] }), depTime: fixed[2], arrTime: fixed[3] };
   for (const code of [airline, ICAO[airline]].filter(Boolean)) {
     const r = await fetch(`https://api.adsbdb.com/v0/callsign/${code}${no}`, { signal: AbortSignal.timeout(8000) });
     if (r.status === 404) continue;

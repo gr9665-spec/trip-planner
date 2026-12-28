@@ -639,9 +639,12 @@ function editBooking(b) {
           if (parseFlightNo(name.value)?.no !== no.no) msg.textContent = '';
           else if (!f) msg.replaceChildren('이 편명은 노선 기록이 없어요. 공항을 직접 골라주세요. ', times);
           else {
+            // 직접 적은 시간은 건드리지 않고, 빈칸이거나 앞서 자동으로 넣은 시간만 바꾼다
+            const fill = (el, v = '') => { if (!el.value || el.value === el.dataset.auto) el.value = el.dataset.auto = v; };
             const put = x => {
               from.set(x.from); to.set(x.to);
-              msg.replaceChildren(`${x.from.name} → ${x.to.name} 노선으로 넣었어요. 예약 내역과 같은지 확인하고 시간을 적어주세요. `, times);
+              fill(dt, x.depTime); fill(at, x.arrTime);
+              msg.replaceChildren(`${x.from.name} → ${x.to.name} 노선으로 넣었어요. ${x.depTime ? '날짜와 시간이 예약 내역과 같은지 확인해 주세요.' : '예약 내역과 같은지 확인하고 시간을 적어주세요.'} `, times);
             };
             name.value = f.name;
             const fixed = routeMismatch(f, m);

@@ -30,3 +30,8 @@ test('여행지와 다른 노선 잡아내기', () => {
   assert.equal(go('ICN', 'KIX', { city: '오사카', title: 'x' }), null);
   assert.equal(go('ICN', 'KIX', { city: '', title: '우리 여행' }), null);
 });
+test('직접 확인한 편명은 시간까지', async () => {
+  const go = await findFlight(parseFlightNo('LJ0289')), back = await findFlight(parseFlightNo('lj 290'));
+  assert.deepEqual([go.from.code, go.to.code, go.depTime, go.arrTime], ['ICN', 'NGO', '07:30', '09:30']);
+  assert.deepEqual([back.from.code, back.to.code, back.depTime, back.arrTime], ['NGO', 'ICN', '10:40', '12:45']);
+});
