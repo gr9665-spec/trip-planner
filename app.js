@@ -156,10 +156,18 @@ function renderHome() {
     store.mode === 'local' ? h('p', { class: 'notice' }, '체험 모드예요. 지금은 이 기기에만 저장되고 친구와 공유되지 않아요.') : null));
 }
 
+// 이 여행에 이미 나온 이름들. 폰과 PC에서 같은 이름을 고르게 해 한 사람으로 이어준다
+function tripNames() {
+  const t = S.trip || {}, by = k => entries(t[k]).map(x => x.by);
+  return [...new Set([...entries(t.mates).map(m => m.name), ...Object.values(t.online || {}), ...by('items'), ...by('diary'), ...by('costs')].filter(Boolean).map(String))];
+}
 function askName(then) {
+  const known = tripNames().filter(n => n !== S.me).slice(0, 12);
   const input = h('input', { id: 'f-me', maxLength: 12, required: true, placeholder: '예: 민지', value: S.me || '' });
   openSheet('이름을 알려주세요', [
-    h('p', { class: 'hint' }, '친구들에게 보일 이름이에요. 가입은 필요 없어요.'),
+    h('p', { class: 'hint' }, '친구들에게 보일 이름이에요. 가입은 필요 없고, 이 기기에서는 한 번만 적으면 돼요.'),
+    known.length ? h('p', { class: 'hint' }, '다른 기기에서 이미 이름을 정했다면 아래에서 골라주세요.') : null,
+    known.length ? h('div', { class: 'chips names' }, known.map(n => h('button', { type: 'button', onclick: () => { input.value = n; } }, n))) : null,
     h('label', { for: 'f-me' }, '이름'), input], '시작하기', () => {
     S.me = input.value.trim();
     if (!S.me) return false;
@@ -392,7 +400,7 @@ function renderTrip() {
   const { meta } = S.trip;
   document.title = meta.title;
   ui.title.replaceChildren(h('b', {}, meta.locked ? ic('lock') : null, meta.title), h('small', {}, `${dayName(meta.start)} – ${dayName(meta.end)}`, h('em', {}, dday(meta.start, meta.end))));
-  const others = Object.entries(S.trip.online || {}).filter(([k]) => k !== uid).map(([, n]) => String(n));
+  const others = [...new Set(Object.entries(S.trip.online || {}).filter(([id, n]) => id !== uid && n !== S.me).map(([, n]) => String(n)))]; // 같은 이름은 기기가 달라도 한 사람
   ui.people.replaceChildren(...others.slice(0, 4).map(n => h('span', { title: n + ' 보는 중' }, n.slice(0, 2))));
   ui.offline.hidden = S.online;
 
@@ -1052,7 +1060,7 @@ async function share() {
 }
 
 const extras = makeExtras({
-  S, h, field, openSheet, toast, save, diff, remove, newId, entries, days, dayName, colorOf, localDay, ls, icRaw, link, near, weather, photosOf, photoField, viewPhotos, bigPhotos, rowText, stillThere, uid,
+  S, h, field, openSheet, toast, save, diff, remove, newId, entries, days, dayName, colorOf, localDay, ls, icRaw, link, near, weather, photosOf, photoField, viewPhotos, bigPhotos, rowText, stillThere, uid, tripNames,
   store: () => store, redraw: () => { if (ui && S.trip) { ui.extraTick = (ui.extraTick || 0) + 1; renderTrip(); } },
 });
 

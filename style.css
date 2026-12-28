@@ -369,3 +369,4 @@ span.leg { color: var(--soft); }
 @media (prefers-reduced-motion: reduce) { .pola img { transition: none; } }
 .chips + .hint { margin-top: 8px; }
 .nopin { display: block; margin-top: 3px; font-size: 12px; font-weight: 700; color: #b3541e; }
+.names { margin: 10px 0 14px; }

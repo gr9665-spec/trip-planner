@@ -5,7 +5,7 @@ import { sky, skyIcon } from './weather.js';
 import { isPhoto } from './photos.js';
 
 export function makeExtras(t) {
-  const { S, h, field, openSheet, toast, save, diff, remove, newId, entries, days, dayName, colorOf, localDay, ls, icRaw, link, near, weather, photosOf, photoField, viewPhotos, bigPhotos, rowText, stillThere, uid } = t;
+  const { S, h, field, openSheet, toast, save, diff, remove, newId, entries, days, dayName, colorOf, localDay, ls, icRaw, link, near, weather, photosOf, photoField, viewPhotos, bigPhotos, rowText, stillThere, uid, tripNames } = t;
 
   /* ---------- 환율 ---------- */
   let rates = ls.get('rates', null), asking = 0;
@@ -71,7 +71,7 @@ export function makeExtras(t) {
   function editMates(then) {
     const before = mates(), list = sorted(before).map(([id, m]) => ({ id, name: m.name, at: m.at }));
     const box = h('div', { class: 'mates' }), guess = h('div', { class: 'chips' });
-    const seen = [...new Set([S.me, ...Object.values(S.trip.online || {}), ...entries(S.trip.items).map(i => i.by), ...entries(S.trip.diary).map(i => i.by)].filter(Boolean).map(String))];
+    const seen = [...new Set([S.me, ...tripNames()].filter(Boolean))];
     const add = name => { list.push({ id: newId(6), name, at: Date.now() + list.length, fresh: true }); draw(); };
     const used = id => entries(S.trip.costs).some(c => c.payer === id || c.who?.[id]) || entries(S.trip.pays).some(p => p.from === id || p.to === id);
     const draw = () => {
@@ -205,14 +205,15 @@ export function makeExtras(t) {
     }, isNew ? null : () => remove('diary', { ...n, name: '기록' }));
   }
   function note(n) {
-    const ps = photosOf(n), hearts = Object.entries(n.hearts || {}), mine = !!n.hearts?.[uid];
+    const ps = photosOf(n), all = Object.entries(n.hearts || {}), myHearts = all.filter(([id, x]) => id === uid || (S.me && x === S.me)), mine = myHearts.length > 0;
+    const hearts = [...new Set(all.map(([, x]) => x))]; // 같은 이름은 기기가 달라도 하트 하나
     const at = n.at ? new Date(n.at) : null;
     return h('article', { class: 'note' },
       ps.length ? h('div', { class: 'polas' + (ps.length === 1 ? ' one' : '') }, ps.map((p, i) => polaroid(ps, i, TILT[(i + String(n.id).charCodeAt(0)) % TILT.length]))) : null,
       n.text ? h('p', { class: 'pen' }, n.text) : null,
       h('div', { class: 'notefoot' }, n.mood ? h('span', { class: 'mood' }, n.mood) : null, h('span', { class: 'sign' }, n.by || '누군가', at ? h('small', {}, `${at.getHours() < 12 ? '오전' : '오후'} ${at.getHours() % 12 || 12}:${String(at.getMinutes()).padStart(2, '0')}`) : null),
         h('button', { class: 'textbtn', onclick: () => editNote(n) }, '고치기'),
-        h('button', { class: 'heart' + (mine ? ' on' : ''), 'aria-pressed': String(mine), 'aria-label': mine ? '하트 취소' : '하트 누르기', title: hearts.map(([, x]) => x).join(', '), onclick: () => save({ [`diary/${n.id}/hearts/${uid}`]: mine ? null : S.me || '친구' }) }, mine ? '♥' : '♡', hearts.length ? h('small', {}, hearts.map(([, x]) => x).slice(0, 3).join(', ') + (hearts.length > 3 ? ` 외 ${hearts.length - 3}` : '')) : null)));
+        h('button', { class: 'heart' + (mine ? ' on' : ''), 'aria-pressed': String(mine), 'aria-label': mine ? '하트 취소' : '하트 누르기', title: hearts.join(', '), onclick: () => save(mine ? Object.fromEntries(myHearts.map(([id]) => [`diary/${n.id}/hearts/${id}`, null])) : { [`diary/${n.id}/hearts/${uid}`]: S.me || '친구' }) }, mine ? '♥' : '♡', hearts.length ? h('small', {}, hearts.slice(0, 3).join(', ') + (hearts.length > 3 ? ` 외 ${hearts.length - 3}` : '')) : null)));
   }
   function diary() {
     const ds = days(), all = entries(S.trip.diary).sort((a, b) => (a.at || 0) - (b.at || 0)), today = localDay(), shots = all.flatMap(photosOf);
