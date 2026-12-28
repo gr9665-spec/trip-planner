@@ -740,7 +740,7 @@ function drawMap() {
   const ds = days();
   let fit = [];
   const mark = (r, label, color, title, stay) => {
-    const icon = stay ? L.divIcon({ className: '', html: h('div', { class: 'staypin', style: `--c:${color}` }, icRaw(BED), h('span', {}, title)), iconSize: [38, 38], iconAnchor: [19, 19] }) : L.divIcon({ className: '', html: `<div class="pin${typeof label === 'number' ? '' : ' booked'}" style="--c:${color}">${label}</div>`, iconSize: [30, 30], iconAnchor: [15, 15] });
+    const icon = stay ? L.divIcon({ className: '', html: h('div', { class: 'staypin', style: `--c:${color}` }, icRaw(BED), h('span', {}, title)), iconSize: [38, 38], iconAnchor: [19, 19] }) : L.divIcon({ className: '', html: `<div class="pin${typeof label === 'number' ? '' : label === HEART ? ' heartpin' : ' booked'}" style="--c:${color}">${label}</div>`, iconSize: [30, 30], iconAnchor: [15, 15] });
     const p = target(r);
     L.marker([r.lat, r.lng], { icon, title, alt: title, zIndexOffset: stay ? 500 : 0 }).addTo(layer)
       .bindPopup(h('div', { class: 'pop' }, h('b', {}, title), r.time ? h('span', {}, r.time) : null,
