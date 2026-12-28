@@ -136,13 +136,36 @@ async function translated(q, near) {
   return hits.length ? hits : localHits(await nominatim(text, near), text, q, near);
 }
 
+// 구글맵에서 복사한 한글·영어 일본 주소 → 일본어로 바꿔 번지까지 찾는다
+export function pastedAddress(q) {
+  const t = q.normalize('NFKC').replace(/[−–—‐]/g, '-').replace(/\s+/g, ' ').trim();
+  if (!/\d/.test(t)) return '';
+  const ko = t.match(/(?:[가-힣]+[현도부] )?[가-힣]+시 [가-힣]+구? .*\d.*/), en = /\b(ward|chome|ku|city)\b/i.test(t) && /\d+-\d+/.test(t);
+  return ko && /초메|\d-\d/.test(t) ? ko[0] : en ? t : '';
+}
+async function fromAddress(q) {
+  const a = pastedAddress(q);
+  if (!a) return [];
+  const j = await getJson('https://api.mymemory.translated.net/get?' + new URLSearchParams({ q: a, langpair: (/[가-힣]{3}/.test(a) ? 'ko' : 'en') + '|ja' }));
+  const ja = (j.responseData?.translatedText || '').normalize('NFKC').replace(/日本|〒?\d{3}-\d{4}|[\s,、]/g, '');
+  return /[市区町村]/.test(ja) ? gsi(ja) : [];
+}
+// 한자·영어를 섞어 적은 이름은 나눠서 한 번 더 찾는다
+async function byParts(q, near) {
+  const parts = q.split(/\s+/).filter(w => w.length > 1 && /[぀-ヿ一-鿿]/.test(w));
+  if (!parts.length || !hasPos(near) || (parts.length === 1 && parts[0] === q)) return [];
+  const got = await Promise.all(parts.slice(0, 3).map(w => photon(w, near).catch(() => []).then(ps => ps.filter(p => distKm(p, near) < 30 && !DULL.test(p.kind || '') && flat(p.name).includes(flat(w))).slice(0, 2))));
+  return got.flat();
+}
+
 export async function searchPlaces(q, near) {
-  const got = await Promise.allSettled([japanAddress(q, near), hotel(q, near), wiki(q), translated(q, near), nominatim(q, near), photon(q, near)]);
+  const got = await Promise.allSettled([fromAddress(q), japanAddress(q, near), hotel(q, near), wiki(q), translated(q, near), nominatim(q, near), photon(q, near)]);
   if (got.every(g => g.status === 'rejected')) throw new Error('search failed');
   const out = [];
   for (const g of got) for (const p of g.value || []) {
     if (hasPos(p) && !out.some(o => distKm(o, p) < 0.06)) out.push(p);
   }
+  if (!out.length) out.push(...await byParts(q, near).catch(() => []));
   // 이름이 똑같은 곳, 여행지 근처(150km 안) 결과를 먼저
   const far = p => (p.exact ? 0 : hasPos(near) && distKm(p, near) > 150 ? 2 : 1);
   out.sort((a, b) => far(a) - far(b));

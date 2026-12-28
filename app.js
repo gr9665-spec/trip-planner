@@ -1,10 +1,11 @@
 import { firebaseConfig } from './config.js';
 import { dropCache, openStore, readCache } from './store.js';
-import { searchPlaces } from './places.js';
+import { pastedAddress, searchPlaces } from './places.js';
 import { AIRPORTS } from './airports.js';
 import { inJapan, koreanTile } from './romaji.js';
 import { sky, skyIcon, weatherFor, weatherSpot } from './weather.js';
 import { isPhoto, shrink } from './photos.js';
+import { makeExtras } from './extras.js';
 import { findFlight, parseFlightNo, routeMismatch } from './flights.js';
 import {
   composeDay, dateList, distKm, duration, fmtDist, moveArrival, gmapDir, gmapPlace, gmapRoutes, hasPos, mainSegment,
@@ -28,6 +29,8 @@ const ICONS = {
   big: svg('<path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/>'), invite: svg('<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.5 2.7-6 6-6s6 2.5 6 6M18.5 8v6M15.5 11h6"/>'),
   lock: svg('<rect x="5" y="11" width="14" height="9" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),
   plane: PLANE, bed: BED, ticket: TICKET,
+  plan: svg('<rect x="4" y="5" width="16" height="15" rx="3"/><path d="M4 10h16M8 3v4M16 3v4"/>'), won: svg('<rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10.5h18M15.500 15h2"/>'),
+  note: svg('<rect x="4" y="3" width="16" height="18" rx="2.500"/><rect x="7" y="6" width="10" height="8.500" rx="1"/><path d="M8.500 18h7"/>'),
 };
 const MODES = {
   train: ['기차', svg('<rect x="5" y="3" width="14" height="14" rx="3.5"/><path d="M5 11h14M8.5 21l1.5-4M15.5 21 14 17M9 14h.01M15 14h.01"/>')],
@@ -141,6 +144,14 @@ function renderHome() {
     recent.length ? h('section', { class: 'recent' }, h('h2', {}, '내 여행'),
       recent.map((r, i) => h('a', { href: '#t=' + r.id, class: 'trip', style: `--c:${colorOf(i)}` },
       h('span', { class: 'tripic' }, ic('plane')), h('span', { class: 'tripname' }, h('b', {}, r.title), h('small', {}, `${dayName(r.start)} – ${dayName(r.end)}`)), h('em', {}, dday(r.start, r.end))))) : null,
+    h('form', {
+      class: 'join', onsubmit: e => {
+        e.preventDefault();
+        const id = e.target.elements[0].value.match(/#t=([A-Za-z0-9]{22})(?![A-Za-z0-9])/)?.[1];
+        if (id) location.hash = 't=' + id; else toast('친구 초대 링크를 통째로 붙여넣어 주세요.');
+      },
+    }, h('label', { for: 'f-join' }, '친구가 만든 여행이 있나요?'), h('div', { class: 'searchbar' }, h('input', { id: 'f-join', placeholder: '받은 초대 링크 붙여넣기' }), h('button', { class: 'btn' }, '들어가기')),
+    h('p', { class: 'hint' }, '새로 만들면 친구와 따로 보여요. 같이 짜려면 한 사람만 만들고 링크로 초대하세요.')),
     form,
     store.mode === 'local' ? h('p', { class: 'notice' }, '체험 모드예요. 지금은 이 기기에만 저장되고 친구와 공유되지 않아요.') : null));
 }
@@ -244,6 +255,7 @@ function buildTrip() {
     tabs: h('nav', { class: 'tabs', 'aria-label': '날짜' }),
     mapEl: h('div', { class: 'map' }),
     list: h('section', { class: 'list' }),
+    nav: h('nav', { class: 'bottom', 'aria-label': '메뉴' }), planTab: null, extraKey: '',
     layer: null, fitKey: '', sortable: null,
   };
   const locBtn = h('button', { class: 'round', title: '내 위치', 'aria-label': '내 위치 보기', onclick: locate }, ic('me'));
@@ -253,10 +265,10 @@ function buildTrip() {
       setTimeout(() => { ui.map.invalidateSize(); ui.fitKey = ''; drawMap(); }, 60);
     },
   }, ic('big'));
-  app.replaceChildren(h('div', { class: 'trip-page' },
+  app.replaceChildren(ui.page = h('div', { class: 'trip-page' },
     h('header', {}, h('a', { href: '#', class: 'back', 'aria-label': '처음으로' }, ic('back')), ui.title, ui.people, h('button', { class: 'share', onclick: share }, ic('invite'), '친구 초대')),
     ui.offline, ui.tabs,
-    h('div', { class: 'body' }, h('div', { class: 'mapwrap' }, ui.mapEl, h('div', { class: 'mapbtns' }, bigBtn, locBtn)), ui.list)));
+    h('div', { class: 'body' }, h('div', { class: 'mapwrap' }, ui.mapEl, h('div', { class: 'mapbtns' }, bigBtn, locBtn)), ui.list), ui.nav));
   ui.map = makeMap(ui.mapEl);
   ui.layer = L.layerGroup().addTo(ui.map);
   const c = near();
@@ -385,7 +397,9 @@ function renderTrip() {
   ui.offline.hidden = S.online;
 
   const ds = days();
-  if (!['all', 'wish', 'book'].includes(S.tab) && !ds.includes(S.tab)) S.tab = ds[0];
+  if (!['all', 'wish', 'book', 'money', 'diary'].includes(S.tab) && !ds.includes(S.tab)) S.tab = ds[0];
+  const plan = !['book', 'money', 'diary'].includes(S.tab), wide = ['money', 'diary'].includes(S.tab);
+  if (plan) ui.planTab = S.tab;
   const today = localDay();
   const tab = (id, a, b, color, w) => h('button', {
     class: 'tab' + (S.tab === id ? ' on' : ''), 'aria-pressed': String(S.tab === id), style: color ? `--c:${color}` : '',
@@ -393,17 +407,31 @@ function renderTrip() {
   }, h('b', {}, a), b ? h('small', {}, b, w ? skyMini(w) : null) : null);
   const wish = wishItems().length;
   const x = ui.tabs.scrollLeft;
-  ui.tabs.replaceChildren(tab('all', '전체', '한눈에'), tab('book', '예약', '항공·숙소'),
-    ...ds.map((d, i) => tab(d, `${i + 1}일차`, dayName(d) + (d === today ? ' 오늘' : ''), colorOf(i), weather(d))),
-    tab('wish', '가고 싶은 곳', wish ? wish + '곳' : '날짜 미정'));
+  ui.tabs.hidden = !plan;
+  ui.nav.replaceChildren(...[['plan', '일정'], ['book', '예약', 'ticket'], ['money', '가계부', 'won'], ['diary', '기록', 'note']].map(([id, t, i]) => { const on = id === 'plan' ? plan : S.tab === id; return h('button', { class: on ? 'on' : '', 'aria-current': on ? 'page' : null, onclick: () => { const to = id === 'plan' ? ui.planTab || days()[0] : id; if (to === S.tab) return; S.tab = to; ui.fitKey = ''; renderTrip(); ui.list.scrollTop = 0; } }, ic(i || id), t); }));
+  ui.tabs.replaceChildren(tab('all', '전체', '한눈에'), tab('wish', '가고 싶은 곳', wish ? wish + '곳' : '날짜 미정'),
+    ...ds.map((d, i) => tab(d, `${i + 1}일차`, dayName(d) + (d === today ? ' 오늘' : ''), colorOf(i), weather(d))));
   ui.tabs.scrollLeft = x;
-  if (ui.shownTab !== S.tab) {
+  if (plan && ui.shownTab !== S.tab) {
     ui.shownTab = S.tab;
     const on = ui.tabs.querySelector('.on');
     ui.tabs.scrollLeft = on.offsetLeft - 60;
   }
   if (ui.dragging) return;
   ui.sortable?.destroy(); ui.sortable = null;
+  const was = ui.page.classList.contains('nomap');
+  ui.page.classList.toggle('nomap', wide);
+  if (wide) {
+    document.body.classList.remove('bigmap');
+    // 내용이 그대로면 다시 그리지 않는다 (계산기에 적던 숫자, 넘기던 사진이 처음으로 돌아가지 않게)
+    const t = S.trip, key = JSON.stringify([S.tab, meta, S.me, t.costs, t.pays, t.mates, t.rates, S.tab === 'diary' && [t.diary, t.items, t.bookings, ds.map(d => weather(d)?.code)], ui.extraTick]);
+    if (key === ui.extraKey) return;
+    ui.extraKey = key;
+    ui.list.replaceChildren(extras[S.tab === 'money' ? 'ledger' : 'diary']());
+    return;
+  }
+  ui.extraKey = '';
+  if (was) { ui.map.invalidateSize(); ui.fitKey = ''; }
   if (S.tab === 'all') listAll(ds);
   else if (S.tab === 'wish') listWish();
   else if (S.tab === 'book') listBookings(ds);
@@ -535,10 +563,10 @@ function rowEl(r, n, color, drag) {
     h('span', { class: 'num' }, r.src === 'booking' ? icRaw(rowIcon(r)) : String(n)),
     h('div', { class: 'place' },
       h('button', { class: 'what', onclick: () => (r.src === 'item' ? editPlace(r.item) : editBooking(r.booking)) },
-        r.time ? h('time', {}, r.time) : null, h('b', {}, t.title || '이름 없음'), t.sub ? h('small', {}, t.sub) : null),
+        r.time ? h('time', {}, r.time) : null, h('b', {}, t.title || '이름 없음'), t.sub ? h('small', {}, t.sub) : null, r.src === 'item' && !hasPos(p) ? h('em', { class: 'nopin' }, '지도 핀 없음 · 눌러서 위치 넣기') : null),
       hasPos(p) ? link(gmapDir(p), 'go', ic('go'), '길찾기')
         : p.gurl || r.kind === 'place' || (r.booking?.type === 'move' && p.name) ? link(gmapPlace(p, r.kind === 'place' ? t.title : p.name || t.title), 'go', ic('pin'), '구글맵') : null,
-      r.src === 'item' && S.tab === 'wish' && r.item.by ? h('span', { class: 'by' }, r.item.by) : null,
+      r.src === 'item' && r.item.by && (S.tab === 'wish' || r.item.by !== S.me) ? h('span', { class: 'by' }, r.item.by) : null,
       drag ? h('button', { class: 'grip', 'aria-label': '끌어서 순서 바꾸기', title: '끌어서 순서 바꾸기' }, '⠿') : null,
       ['place', 'dep', 'in', 'etc'].includes(r.kind) ? photoStrip(r.src === 'item' ? r.item : r.booking) : null));
 }
@@ -746,9 +774,9 @@ function placePicker(init, onName) {
     state.textContent = '찾는 중이에요…';
     try {
       const got = await searchPlaces(q, near());
-      state.textContent = got.length ? '맞는 곳을 골라주세요.' : '찾지 못했어요. 주소(예: 3-6-8, Marunouchi)나 영어 이름으로 검색하거나, 아래 지도를 눌러 위치를 찍어주세요.';
+      state.textContent = got.length ? '맞는 곳을 골라주세요.' : '찾지 못했어요. 구글맵에서 그 가게의 주소를 복사해 붙여넣으면 정확히 찾아요. 아래 지도를 눌러 찍어도 돼요.';
       results.replaceChildren(...got.map(p => h('li', {}, h('button', { type: 'button', onclick: () => pick(p, '선택했어요: ' + p.name) }, h('b', {}, p.name), h('small', {}, p.addr)))));
-      if (!got.length) onName(q);
+      if (!got.length && !pastedAddress(q)) onName(q);
     } catch { state.textContent = '검색이 잠시 안 돼요. 아래 지도를 눌러 위치를 찍어주세요.'; }
   };
   input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (!e.isComposing) run(); } });
@@ -992,7 +1020,8 @@ function editTrip() {
   openSheet('여행 정보', [field('여행 이름', title), h('div', { class: 'two' }, field('가는 날', start), field('오는 날', end)),
     h('p', { class: 'hint' }, "기간을 줄여도 장소는 지워지지 않고 '가고 싶은 곳'으로 옮겨져요."),
     h('div', { class: 'opts' }, h('button', { type: 'button', class: 'btn', onclick: () => { sheet.close(); editLock(); } }, ic('lock'), m.locked ? '비밀번호 바꾸기·풀기' : '비밀번호로 잠그기'),
-    h('button', { type: 'button', class: 'btn', onclick: () => { sheet.close(); askName(() => { stopPresence(); stopPresence = store.presence(S.id, uid, S.me); }); } }, `내 이름 바꾸기 (${S.me || '없음'})`))], '저장', () => {
+    h('button', { type: 'button', class: 'btn', onclick: () => { sheet.close(); askName(() => { stopPresence(); stopPresence = store.presence(S.id, uid, S.me); }); } }, `내 이름 바꾸기 (${S.me || '없음'})`)),
+    h('p', { class: 'hint code' }, '여행 코드 ', h('b', {}, S.id.slice(-4)), ' · 친구 화면의 코드와 다르면 서로 다른 여행을 보고 있는 거예요. 친구 초대로 링크를 다시 보내주세요.')], '저장', () => {
     if (end.value < start.value) { toast('돌아오는 날이 출발일보다 빨라요.'); return false; }
     const p = diff('meta', m, { title: title.value.trim() || m.title, start: start.value, end: end.value });
     if (Object.keys(p).length) save(p);
@@ -1008,6 +1037,11 @@ async function share() {
   try { await navigator.clipboard.writeText(location.href); toast(S.trip.meta.locked ? '링크를 복사했어요. 비밀번호도 따로 알려주세요.' : '링크를 복사했어요. 친구에게 보내주세요.'); }
   catch { openSheet('친구 초대', [h('p', {}, '아래 주소를 복사해 보내주세요.'), h('input', { readOnly: true, value: location.href })], '닫기', () => {}); }
 }
+
+const extras = makeExtras({
+  S, h, field, openSheet, toast, save, diff, remove, newId, entries, days, dayName, colorOf, localDay, ls, icRaw, link, near, weather, photosOf, photoField, viewPhotos, bigPhotos, rowText, stillThere, uid,
+  store: () => store, redraw: () => { if (ui && S.trip) { ui.extraTick = (ui.extraTick || 0) + 1; renderTrip(); } },
+});
 
 /* ---------- 시작 ---------- */
 function route() {

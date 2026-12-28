@@ -34,3 +34,9 @@ test('번역해서 찾은 결과 고르기', async () => {
   assert.deepEqual(got.map(x => [x.name, x.kind, x.exact]), [['신호타카 로프웨이', 'cable_car', true], ["신호타카 로프웨이", "bus_stop", true]]);
   assert.deepEqual([localLang(near), localLang(null), localLang({ lat: 37.5, lng: 127 }), localLang({ lat: 33.59, lng: 130.4 }), localLang({ lat: 16, lng: 108.2 })], ['ja', 'ja', '', 'ja', 'en']);
 });
+test('붙여넣은 구글맵 주소 알아보기', async () => {
+  const { pastedAddress } = await import('../places.js');
+  assert.equal(pastedAddress('일본 〒450-0002 아이치현 나고야시 나카무라구 메이에키 4초메 15−2'), '아이치현 나고야시 나카무라구 메이에키 4초메 15-2');
+  assert.ok(pastedAddress('4 Chome-15-2 Meieki, Nakamura Ward, Nagoya, Aichi 450-0002 일본'));
+  for (const q of ['오아시스21', '시라카와고', '3-6-8, Marunouchi', 'Sanryo 柳橋 さんりょう', '나고야 TV타워']) assert.equal(pastedAddress(q), '');
+});
