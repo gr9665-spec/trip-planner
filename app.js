@@ -2,6 +2,7 @@ import { firebaseConfig } from './config.js';
 import { dropCache, openStore, readCache } from './store.js';
 import { searchPlaces } from './places.js';
 import { AIRPORTS } from './airports.js';
+import { inJapan, koreanTile } from './romaji.js';
 import { findFlight, parseFlightNo, routeMismatch } from './flights.js';
 import {
   composeDay, dateList, distKm, fmtDist, gmapDir, gmapPlace, gmapRoutes, hasPos, mainSegment,
@@ -61,7 +62,7 @@ const colorOf = i => COLORS[((i % COLORS.length) + COLORS.length) % COLORS.lengt
 const link = (href, cls, ...kids) => h('a', { href, class: cls, target: '_blank', rel: 'noopener' }, ...kids);
 
 let toastTimer;
-sheet.addEventListener('close', () => document.body.append(toastBox));
+sheet.addEventListener('close', () => { document.body.append(toastBox); sweepMaps(); });
 function toast(msg, action, run) {
   clearTimeout(toastTimer);
   (sheet.open ? sheet : document.body).append(toastBox); // 입력 창이 열려 있으면 그 위에 보이게
@@ -251,12 +252,55 @@ function buildTrip() {
   ui.map.setView(c ? [c.lat, c.lng] : [36.5, 131], c ? 12 : 5);
 }
 
+const OSM = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+const loadScript = src => new Promise((ok, no) => document.head.append(h('script', { src, onload: ok, onerror: () => no(new Error(src)) })));
+let mapStyle;
+// 글자를 한국어로 그리는 지도. 라이브러리가 커서 지도를 처음 열 때만 받는다.
+function koreanMap() {
+  mapStyle ||= (async () => {
+    if (!document.createElement('canvas').getContext('webgl2')) throw new Error('webgl2 없음');
+    const json = u => fetch(u).then(r => { if (!r.ok) throw new Error(u + ' ' + r.status); return r.json(); });
+    const got = Promise.all([json('map-style.json'), json('https://tiles.openfreemap.org/planet')]);
+    got.catch(() => {});
+    await loadScript('lib/maplibre-gl.js');
+    await loadScript('lib/leaflet-maplibre-gl.js');
+    const [style, planet] = await got;
+    maplibregl.addProtocol('ko', async (req, abort) => {
+      const r = await fetch(req.url.replace('ko://', 'https://'), { signal: abort.signal });
+      if (!r.ok) throw new Error('지도 조각 ' + r.status);
+      const data = await r.arrayBuffer(), [z, x, y] = req.url.match(/(\d+)\/(\d+)\/(\d+)\.pbf/).slice(1).map(Number);
+      if (!inJapan(z, x, y)) return { data };
+      try { return { data: koreanTile(new Uint8Array(data)).buffer }; } catch (e) { console.warn(e); return { data }; }
+    });
+    style.sources.openmaptiles = { type: 'vector', tiles: planet.tiles.map(t => t.replace('https://', 'ko://')), minzoom: planet.minzoom, maxzoom: planet.maxzoom };
+    return style;
+  })();
+  mapStyle.catch(() => { mapStyle = null; });
+  return mapStyle;
+}
+
+// 브라우저가 동시에 열 수 있는 지도 수에 한도가 있어, 안 보이게 된 지도는 바로 치운다
+const maps = new Map();
+function sweepMaps() {
+  for (const [m, el] of maps) if (!el.isConnected || (sheet.contains(el) && !sheet.open)) { maps.delete(m); m.remove(); }
+}
+
 function makeMap(el) {
+  sweepMaps();
   const m = L.map(el, { zoomControl: false });
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-  }).addTo(m);
+  maps.set(m, el);
+  m.setMaxZoom(19);
   m.attributionControl.setPrefix('');
+  koreanMap().then(style => {
+    if (!el.isConnected || !m.getPane('tilePane')) return;
+    const gl = L.maplibreGL({ style, localIdeographFontFamily: '"LINE Seed KR", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif', attributionControl: false }).addTo(m);
+    m.attributionControl.addAttribution('<a href="https://openfreemap.org">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/">OpenMapTiles</a> ' + OSM);
+    return gl;
+  }).catch(e => {
+    // 그래픽 기능이 없는 기기에서는 현지어 그림 지도라도 보여준다
+    console.warn(e);
+    if (m.getPane('tilePane')) L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: OSM }).addTo(m);
+  });
   return m;
 }
 

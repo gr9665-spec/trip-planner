@@ -87,7 +87,7 @@ header { display: flex; align-items: center; gap: 6px; padding: max(10px, env(sa
 .body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .mapwrap { position: relative; height: 39%; min-height: 200px; flex: none; }
 .map { position: absolute; inset: 0; z-index: 0; background: #e9eef2; }
-.leaflet-tile-pane { filter: saturate(.6) brightness(1.07) contrast(.9); }
+.leaflet-tile-pane .leaflet-layer { filter: saturate(.6) brightness(1.07) contrast(.9); }
 .mapbtns { position: absolute; right: 14px; bottom: 44px; z-index: 1; display: grid; gap: 8px; }
 .map .leaflet-control-attribution { margin-bottom: 22px; }
 .round { width: 44px; height: 44px; border-radius: 50%; background: #fff; display: grid; place-items: center; box-shadow: 0 3px 12px #23262b33; }
